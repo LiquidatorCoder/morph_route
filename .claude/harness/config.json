@@ -5,54 +5,88 @@
   "name": "morph_route",
   "integration_branch": "main",
   "verification": {
-    "policy_files": ["analysis_options.yaml", ".claude/docs/routing.yaml"],
+    "policy_files": ["analysis_options.yaml"],
     "fingerprint_exclude": [".dart_tool/", "build/", "example/.dart_tool/", "example/build/", "coverage/"],
+    "global_inputs": ["tool/harness/**", ".claude/harness-version"],
+    "inert_paths": ["demo.gif", "demo.mov"],
     "checks": {
       "format": {
         "cmd": ["dart", "format", "--output=none", "--set-exit-if-changed", "."],
         "description": "dart format --output=none --set-exit-if-changed .",
-        "requires_tool": "dart"
+        "requires_tool": "dart",
+        "inputs": ["pubspec.yaml", "*.dart", "**/*.dart", "analysis_options.yaml", "example/analysis_options.yaml", "example/pubspec.yaml"]
       },
       "analyze": {
         "cmd": ["flutter", "analyze"],
         "description": "flutter analyze",
-        "requires_tool": "flutter"
+        "requires_tool": "flutter",
+        "inputs": ["pubspec.yaml", "*.dart", "**/*.dart", "analysis_options.yaml", "example/analysis_options.yaml", "example/pubspec.yaml"]
       },
       "test": {
         "cmd": ["flutter", "test"],
         "description": "flutter test",
         "requires_tool": "flutter",
-        "requires_test_glob": { "dir": "test", "pattern": "_test\\.dart$" }
+        "requires_test_glob": { "dir": "test", "pattern": "_test\\.dart$" },
+        "inputs": ["pubspec.yaml", "lib/**", "test/**", "dart_test.yaml"]
       },
       "example_analyze": {
         "cmd": ["flutter", "analyze"],
         "description": "flutter analyze (in example/)",
         "subdir": "example",
         "requires_tool": "flutter",
-        "requires_file": "example/pubspec.yaml"
+        "requires_file": "example/pubspec.yaml",
+        "inputs": ["pubspec.yaml", "example/**", "lib/**"]
       },
       "publish_dry_run": {
         "cmd": ["flutter", "pub", "publish", "--dry-run"],
         "description": "flutter pub publish --dry-run",
-        "requires_tool": "flutter"
+        "requires_tool": "flutter",
+        "inputs": [
+          "pubspec.yaml",
+          "lib/**",
+          "test/**",
+          "example/lib/**",
+          "example/test/**",
+          "example/pubspec.yaml",
+          "example/analysis_options.yaml",
+          "example/README.md",
+          "example/.gitignore",
+          "README.md",
+          "CHANGELOG.md",
+          "LICENSE",
+          "analysis_options.yaml",
+          ".pubignore",
+          ".gitignore"
+        ]
       }
     },
     "tiers": {
       "fast": ["format", "analyze"],
       "normal": ["format", "analyze", "test", "example_analyze"],
       "full": ["format", "analyze", "test", "example_analyze", "publish_dry_run"]
+    },
+    "ci": {
+      "workflows": ["ci.yml"],
+      "jobs": ["format · analyze · test · publish dry-run"],
+      "satisfies": "full",
+      "covers": {
+        "format": ["ci.yml#format · analyze · test · publish dry-run"],
+        "analyze": ["ci.yml#format · analyze · test · publish dry-run"],
+        "test": ["ci.yml#format · analyze · test · publish dry-run"],
+        "example_analyze": ["ci.yml#format · analyze · test · publish dry-run"],
+        "publish_dry_run": ["ci.yml#format · analyze · test · publish dry-run"]
+      }
     }
   },
   "risk": {
     "rules": [
       { "match": "pubspec.yaml", "tier": "full", "why": "SDK constraints, dependencies and the published version live here" },
-      { "match": "CHANGELOG.md", "tier": "full", "why": "part of the pub.dev release artifact" },
+      { "match": "CHANGELOG.md", "tier": "full", "why": "part of the pub.dev release artifact; publish_dry_run declares it as an input (pub validates it)" },
       { "match": "lib/morph_route.dart", "tier": "full", "why": "the public export barrel is the package's API surface" },
       { "match": "lib/**", "tier": "normal", "why": "package implementation consumed by real apps" },
+      { "match": "test/**", "tier": "normal", "why": "a test-only change must run flutter test (the `*` floor alone would run format + analyze only)" },
       { "match": "analysis_options.yaml", "tier": "normal", "why": "lint config re-scopes every analyze run" },
       { "match": "tool/harness/**", "tier": "normal", "why": "verifier and gate logic" },
-      { "match": ".claude/docs/routing.yaml", "tier": "normal", "why": "verification policy" },
-      { "match": "AGENTS.md", "tier": "normal", "why": "the rules agents work from" },
       { "match": "example/**", "tier": "fast", "why": "demo app; not published, not depended on by lib/" },
       { "match": "README.md", "tier": "fast", "why": "documentation" },
       { "match": "docs/**", "tier": "fast", "why": "documentation" },
@@ -66,7 +100,8 @@
     "rules": [
       { "match": "pubspec.yaml", "mode": "standard", "why": "version, SDK constraints and publish metadata — the release path" },
       { "match": "lib/morph_route.dart", "mode": "standard", "why": "a changed export is a breaking change for every downstream consumer" },
-      { "match": "LICENSE", "mode": "standard", "why": "distribution terms of a published artifact" }
+      { "match": "LICENSE", "mode": "standard", "why": "distribution terms of a published artifact" },
+      { "match": "AGENTS.md", "mode": "fast", "why": "the rules agents work from (moved from a risk.rules verify tier: no check reads it)" }
     ],
     "preamble": [
       "morph_route is a published Flutter package (pub.dev). Review the diff below for",
