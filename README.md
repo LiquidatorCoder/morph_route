@@ -88,7 +88,6 @@ class HomePage extends StatelessWidget {
 | **`MorphTile`**     | A pressable tile that morphs into a destination route. Wraps `OpenContainer` with idiomatic press feedback (subtle scale + tinted overlay). | 95% of callers — start here.                                                                        |
 | **`MorphRecede`**   | Wraps a scaffold body so it scales down (and optionally translates) as a morph route opens, synced to `OpenContainer.activeProgress`.       | The "host UI is stepping back" feel.                                                                |
 | **`OpenContainer`** | The morph route itself.                                                                                                                     | When you need finer control than `MorphTile` gives — programmatic open, custom press feedback, etc. |
-
 | **`MorphPage`**    | A `Page` that opens its screen as a morph out of the `MorphSource` with the same `tag`. Adds an iOS edge-swipe back that follows the finger. | Page-based routing: `Navigator.pages`, go_router.                                                   |
 | **`MorphSource`**  | Marks the widget a `MorphPage` grows out of. Paints only its child at rest and opens nothing itself.                                         | Pair with `MorphPage`; the child's own tap handler navigates.                                       |
 
