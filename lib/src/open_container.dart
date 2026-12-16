@@ -482,7 +482,8 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   void _didMeasureSource(Size size) {}
 
   // True while a finger-driven swipe owns the transition: the frame follows the
-  // raw animation value (no curve) and uses the closing fades.
+  // raw animation value (no curve). Only the Reduce Motion path still reads the
+  // closing fades; the size-driven fades replace them in the full morph.
   bool _followsGesture = false;
 
   Animation<double> _curvedFor(Animation<double> parent) {

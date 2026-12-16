@@ -452,6 +452,62 @@ void main() {
     });
   });
 
+  group('Reduce Motion', () {
+    void reduceMotion(WidgetTester tester) {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    }
+
+    double detailOpacity(WidgetTester tester) {
+      final fades = find.ancestor(of: find.byKey(_detailKey), matching: find.byType(FadeTransition));
+      return tester.widget<FadeTransition>(fades.first).opacity.value;
+    }
+
+    testWidgets('push and pop cross-fade at full screen with no moving card', (tester) async {
+      reduceMotion(tester);
+      await useView(tester);
+      final harness = _Harness();
+      await tester.pumpWidget(harness.app);
+
+      await tester.tap(find.byKey(_sourceKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tester.getRect(find.byKey(_detailKey)), Offset.zero & _viewSize);
+      expect(detailOpacity(tester), allOf(greaterThan(0), lessThan(1)));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(_closeKey));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tester.getRect(find.byKey(_detailKey)), Offset.zero & _viewSize);
+      expect(detailOpacity(tester), allOf(greaterThan(0), lessThan(1)));
+      await tester.pumpAndSettle();
+      expect(find.byKey(_detailKey), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    iosTest('edge swipe past half still pops', (tester) async {
+      reduceMotion(tester);
+      await useView(tester);
+      final harness = _Harness();
+      await tester.pumpWidget(harness.app);
+      await open(tester);
+
+      final gesture = await tester.startGesture(const Offset(4, 300));
+      await gesture.moveBy(const Offset(30, 0));
+      await tester.pump();
+      await gesture.moveBy(const Offset(370, 0));
+      await tester.pump();
+      expect(tester.getRect(find.byKey(_detailKey)), Offset.zero & _viewSize);
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_detailKey), findsNothing);
+      expect(harness.removed.single.key, _pageKey);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
   testWidgets('source in a nested navigator, page on the root navigator: opens from the source rect', (tester) async {
     await useView(tester);
     final harness = _Harness(nested: true);
