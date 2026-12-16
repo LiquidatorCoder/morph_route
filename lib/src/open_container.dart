@@ -54,11 +54,15 @@
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 
 import 'morph_recede_marker.dart';
 import 'reduce_motion.dart';
+
+part 'morph_page.dart';
 
 /// Signature for `action` callback function provided to [OpenContainer.openBuilder].
 typedef CloseContainerActionCallback<S> = void Function({S? returnValue});
@@ -218,7 +222,6 @@ class OpenContainerState<T> extends State<OpenContainer<T?>> {
         transitionDuration: widget.transitionDuration,
         reverseTransitionDuration: widget.reverseTransitionDuration ?? widget.transitionDuration,
         transitionType: widget.transitionType,
-        useRootNavigator: widget.useRootNavigator,
         routeSettings: widget.routeSettings,
         closedShadows: widget.closedShadows,
         openShadows: widget.openShadows,
@@ -310,7 +313,6 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     required this.transitionDuration,
     required Duration reverseTransitionDuration,
     required this.transitionType,
-    required this.useRootNavigator,
     required RouteSettings? routeSettings,
     required this.closedShadows,
     required this.openShadows,
@@ -320,7 +322,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     required this.peakTiltY,
     required this.peakTiltX,
     required this.tiltPerspective,
-  }) : _shadowsTween = _getShadowsTween(closedShadows, openShadows),
+    bool sizeDriven = false,
+  }) : _sizeFades = sizeDriven ? _SizeFades(closedColor: closedColor, openColor: openColor) : null,
+       _shadowsTween = _getShadowsTween(closedShadows, openShadows),
        _shapeTween = ShapeBorderTween(begin: closedShape, end: openShape),
        _colorTween = _getColorTween(
          transitionType: transitionType,
@@ -422,8 +426,6 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   final ContainerTransitionType transitionType;
 
-  final bool useRootNavigator;
-
   final Animatable<List<BoxShadow>?> _shadowsTween;
   final ShapeBorderTween _shapeTween;
   final _FlippableTweenSequence<double> _closedOpacityTween;
@@ -450,7 +452,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   bool _reduceMotion = false;
 
   // Built once per route so Flutter can skip rebuilding the screens each frame.
-  late final Widget _openChild = Builder(
+  late Widget _openChild = _createOpenChild();
+
+  Widget _createOpenChild() => Builder(
     key: _openBuilderKey,
     builder: (BuildContext context) {
       return openBuilder(context, closeContainer);
@@ -471,7 +475,18 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   final Map<Animatable<double>, Animation<double>> _fadeAnimations =
       Map<Animatable<double>, Animation<double>>.identity();
 
-  CurvedAnimation _curvedFor(Animation<double> parent) {
+  // Non-null for a route whose fades and colour follow the card's size
+  // progress instead of the raw animation (see [_MorphPageRoute]).
+  final _SizeFades? _sizeFades;
+
+  void _didMeasureSource(Size size) {}
+
+  // True while a finger-driven swipe owns the transition: the frame follows the
+  // raw animation value (no curve) and uses the closing fades.
+  bool _followsGesture = false;
+
+  Animation<double> _curvedFor(Animation<double> parent) {
+    if (_followsGesture) return parent;
     final bool interrupted = _transitionWasInterrupted;
     if (_curvedAnimation == null || _curvedForInterrupted != interrupted) {
       _curvedAnimation?.dispose();
@@ -485,7 +500,13 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     return _curvedAnimation!;
   }
 
+  Animation<double>? _fadeParent;
+
   Animation<double> _fadeFor(Animatable<double> tween, Animation<double> parent) {
+    if (!identical(_fadeParent, parent)) {
+      _fadeAnimations.clear();
+      _fadeParent = parent;
+    }
     return _fadeAnimations.putIfAbsent(tween, () => tween.animate(parent));
   }
 
@@ -504,10 +525,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     if (a != null) OpenContainer.activeProgress.value = a.value;
   }
 
-  @override
-  TickerFuture didPush() {
+  void _attachToSource() {
     _reduceMotion = reduceMotionOf(hideableKey.currentContext!);
-    _takeMeasurements(navigatorContext: hideableKey.currentContext!);
+    _takeMeasurements();
 
     animation!.addListener(_publishProgress);
     animation!.addStatusListener((AnimationStatus status) {
@@ -523,7 +543,11 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
           break;
       }
     });
+  }
 
+  @override
+  TickerFuture didPush() {
+    _attachToSource();
     return super.didPush();
   }
 
@@ -534,7 +558,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     // while the route was open (rotation, keyboard, list scroll). The source
     // rect is read through `morphTransformTo`, so a `MorphRecede` scale on the
     // underlying screen does not skew the close target.
-    _takeMeasurements(navigatorContext: subtreeContext!, delayForSourceRoute: true);
+    _takeMeasurements(delayForSourceRoute: true);
     return super.didPop(result);
   }
 
@@ -560,9 +584,8 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     }
   }
 
-  void _takeMeasurements({required BuildContext navigatorContext, bool delayForSourceRoute = false}) {
-    final navigator =
-        Navigator.of(navigatorContext, rootNavigator: useRootNavigator).context.findRenderObject()! as RenderBox;
+  void _takeMeasurements({bool delayForSourceRoute = false}) {
+    final navigator = this.navigator!.context.findRenderObject()! as RenderBox;
     final Size navSize = _getSize(navigator);
     _rectTween.end = Offset.zero & navSize;
 
@@ -570,6 +593,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
       if (!navigator.attached || hideableKey.currentContext == null) return;
       _rectTween.begin = _getRect(hideableKey, navigator);
       _sourceSize = (hideableKey.currentContext!.findRenderObject()! as RenderBox).size;
+      _didMeasureSource(_sourceSize!);
       // Always re-establish the placeholder so the source widget is replaced
       // by a SizedBox while the route owns the visual. This is what makes
       // `_HideableState.isInTree` return false, which is the gate buildPage
@@ -682,12 +706,25 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                 case AnimationStatus.completed:
                   assert(false); // Unreachable.
               }
+              if (_followsGesture) {
+                closedOpacityTween = _closedOpacityTween.flipped;
+                openOpacityTween = _openOpacityTween.flipped;
+                colorTween = _colorTween.flipped;
+              }
               assert(colorTween != null);
               assert(closedOpacityTween != null);
               assert(openOpacityTween != null);
 
               if (_reduceMotion) {
                 return _buildReducedMotion(curvedAnimation, animation, closedOpacityTween!);
+              }
+
+              final _SizeFades? sizeFades = _sizeFades;
+              final Animation<double> fadeDriver = sizeFades == null ? animation : curvedAnimation;
+              if (sizeFades != null) {
+                colorTween = sizeFades.color;
+                closedOpacityTween = sizeFades.closedOpacity;
+                openOpacityTween = sizeFades.openOpacity;
               }
 
               final Rect rect = _rectTween.evaluate(curvedAnimation)!;
@@ -697,7 +734,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
               final Widget content = Container(
                 clipBehavior: Clip.antiAlias,
                 decoration: ShapeDecoration(
-                  color: colorTween!.evaluate(animation),
+                  color: colorTween!.evaluate(fadeDriver),
                   shape: shape,
                   shadows: currentShadows,
                 ),
@@ -715,7 +752,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                             ? null
                             : IgnorePointer(
                                 child: FadeTransition(
-                                  opacity: _fadeFor(closedOpacityTween!, animation),
+                                  opacity: _fadeFor(closedOpacityTween!, fadeDriver),
                                   child: _closedChild,
                                 ),
                               ),
@@ -729,7 +766,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                       child: SizedBox(
                         width: _rectTween.end!.width,
                         height: _rectTween.end!.height,
-                        child: FadeTransition(opacity: _fadeFor(openOpacityTween!, animation), child: _openChild),
+                        child: FadeTransition(opacity: _fadeFor(openOpacityTween!, fadeDriver), child: _openChild),
                       ),
                     ),
                   ],
@@ -863,6 +900,30 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   @override
   String? get barrierLabel => null;
+}
+
+class _SizeFades {
+  _SizeFades({required Color closedColor, required Color openColor})
+    : color = _FlippableTweenSequence<Color?>(<TweenSequenceItem<Color?>>[
+        TweenSequenceItem<Color?>(
+          tween: ColorTween(begin: closedColor, end: openColor),
+          weight: 0.15,
+        ),
+        TweenSequenceItem<Color?>(tween: ConstantTween<Color?>(openColor), weight: 0.85),
+      ]);
+
+  final _FlippableTweenSequence<Color?> color;
+
+  final _FlippableTweenSequence<double> closedOpacity = _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
+    TweenSequenceItem<double>(tween: Tween<double>(begin: 1.0, end: 0.0), weight: 0.15),
+    TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 0.85),
+  ]);
+
+  final _FlippableTweenSequence<double> openOpacity = _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
+    TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 0.05),
+    TweenSequenceItem<double>(tween: Tween<double>(begin: 0.0, end: 1.0), weight: 0.25),
+    TweenSequenceItem<double>(tween: ConstantTween<double>(1.0), weight: 0.70),
+  ]);
 }
 
 class _FlippableTweenSequence<T> extends TweenSequence<T> {

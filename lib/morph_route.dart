@@ -16,6 +16,11 @@
 ///   95% of callers want this.
 /// - [MorphRecede] — wraps a scaffold body so it scales down as a morph route
 ///   opens. Pair with [MorphTile] / [OpenContainer] for the iOS app-open feel.
+/// - [MorphPage] and [MorphSource] — the same morph for `Page`-based routers
+///   such as go_router. A [MorphSource] marks the widget a [MorphPage] with the
+///   same tag grows out of. On iOS and macOS an edge swipe drives the morph
+///   under the finger; with no matching source the page opens with the
+///   platform transition.
 /// - [ContainerTransitionType] — `fade` vs `fadeThrough` for the cross-fade.
 /// - Builder typedefs — [OpenContainerBuilder], [CloseContainerBuilder],
 ///   [CloseContainerActionCallback], [ClosedCallback].

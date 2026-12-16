@@ -30,7 +30,7 @@ What you get out of the box:
 
 ```yaml
 dependencies:
-  morph_route: ^0.1.3
+  morph_route: ^0.2.0
 ```
 
 Or `flutter pub add morph_route`.
@@ -89,7 +89,32 @@ class HomePage extends StatelessWidget {
 | **`MorphRecede`**   | Wraps a scaffold body so it scales down (and optionally translates) as a morph route opens, synced to `OpenContainer.activeProgress`.       | The "host UI is stepping back" feel.                                                                |
 | **`OpenContainer`** | The morph route itself.                                                                                                                     | When you need finer control than `MorphTile` gives — programmatic open, custom press feedback, etc. |
 
+| **`MorphPage`**    | A `Page` that opens its screen as a morph out of the `MorphSource` with the same `tag`. Adds an iOS edge-swipe back that follows the finger. | Page-based routing: `Navigator.pages`, go_router.                                                   |
+| **`MorphSource`**  | Marks the widget a `MorphPage` grows out of. Paints only its child at rest and opens nothing itself.                                         | Pair with `MorphPage`; the child's own tap handler navigates.                                       |
+
 Full dartdoc lives next to each class in `lib/src/`.
+
+### 🧭 With go_router
+
+Wrap the widget the screen grows out of in a `MorphSource`, and build the route with a `MorphPage` that has the same `tag`:
+
+```dart
+MorphSource(
+  tag: 'search',
+  child: IconButton(onPressed: () => context.push('/search'), icon: const Icon(Icons.search)),
+)
+
+GoRoute(
+  path: '/search',
+  pageBuilder: (context, state) => MorphPage<void>(
+    key: state.pageKey,
+    tag: 'search',
+    child: const SearchScreen(),
+  ),
+)
+```
+
+If no `MorphSource` with that tag is on screen, the page opens with the platform's normal transition. On iOS and macOS the user can swipe from the left edge to close; the card follows the finger. `MorphPage` takes the same `open*`, duration, scrim, blur and tilt knobs as `OpenContainer`. Its fades and colour follow the card's size, so opening, closing and dragging look the same at the same size; it has no `transitionType` or `middleColor`. `MorphSource.closedColor` defaults to the page's `openColor` (an opaque card), and `closedShape` defaults to a pill that squares off steadily as the card grows. The edge swipe is on for `defaultTargetPlatform` iOS and macOS.
 
 ### 🎛 Tunable knobs you'll actually reach for
 
