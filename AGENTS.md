@@ -5,11 +5,11 @@ assumed: if a rule below is not backed by a file in this repo, it does not belon
 
 ## What this repo is
 
-A **published Dart/Flutter package** (`morph_route`, version `0.1.2` in `pubspec.yaml`),
+A **published Dart/Flutter package** (`morph_route`, version `0.2.0` in `pubspec.yaml`),
 plus a demo app under `example/`.
 
 - Library source: `lib/morph_route.dart` (the public export barrel) and `lib/src/*.dart`
-  (`open_container.dart`, `morph_recede.dart`, `morph_tile.dart`).
+  (`open_container.dart` and its part `morph_page.dart`, `morph_recede.dart`, `morph_tile.dart`).
 - Demo app: `example/` — its own pubspec (`publish_to: 'none'`), depends on the package
   by `path: ../`. Has `android/` and `ios/` directories; no macOS/web/linux/windows.
 - Lints: `analysis_options.yaml` includes `package:flutter_lints/flutter.yaml`; the

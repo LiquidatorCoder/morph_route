@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0
+
+- New `MorphPage` and `MorphSource`: open a screen as a container morph from a `Page`-based
+  router such as go_router. The page and the source widget are linked by an equal `tag`.
+  With no matching source on screen (deep link, state restoration) the page opens with the
+  platform's normal transition.
+- `MorphSource` paints only its child at rest; its `closedColor`, `closedShape` and
+  `closedShadows` describe the small end of the card while it is in flight. `closedColor`
+  defaults to the page's `openColor` (the card is opaque all the way) and `closedShape`
+  defaults to a pill whose corner radius shrinks steadily as the card grows.
+- `MorphPage` fades the closed copy, the page and the card colour by the card's size, not by
+  time, so opening, closing and dragging look the same at the same size. It has no
+  `transitionType` or `middleColor`.
+- On iOS and macOS, `MorphPage` supports an edge swipe back (chosen by `defaultTargetPlatform`): the morph follows the finger,
+  then pops or returns on release. It is off on other platforms and under `PopScope(canPop: false)`.
+- `OpenContainer`, `MorphTile` and `MorphRecede` behave as before. Internally the close
+  measurement now uses the route's own navigator, which is the same navigator it was pushed to.
+
 ## 0.1.3
 
 - Package archive shrinks from ~2 MB to ~18 KB: `demo.gif`/`demo.mov` (the README
