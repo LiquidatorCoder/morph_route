@@ -30,7 +30,7 @@ What you get out of the box:
 
 ```yaml
 dependencies:
-  morph_route: ^0.2.0
+  morph_route: ^0.3.0
 ```
 
 Or `flutter pub add morph_route`.
@@ -114,6 +114,8 @@ GoRoute(
 ```
 
 If no `MorphSource` with that tag is on screen, the page opens with the platform's normal transition. On iOS and macOS the user can swipe from the left edge to close; the card follows the finger. `MorphPage` takes the same `open*`, duration, scrim, blur and tilt knobs as `OpenContainer`. Its fades and colour follow the card's size, so opening, closing and dragging look the same at the same size; it has no `transitionType` or `middleColor`. `MorphSource.closedColor` defaults to the page's `openColor` (an opaque card), and `closedShape` defaults to a pill that squares off steadily as the card grows. The edge swipe is on for `defaultTargetPlatform` iOS and macOS.
+
+Pass `swipeBack: MorphSwipeBack.slide` to make the swipe look like the native iOS back swipe instead: the whole page slides away under the finger and the screen below moves in behind it. A close button or a programmatic pop still plays the closing morph.
 
 ### 🎛 Tunable knobs you'll actually reach for
 

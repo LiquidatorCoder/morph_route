@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.0
+
+- New `MorphPage.swipeBack`. `MorphSwipeBack.morph` (the default) is unchanged.
+  `MorphSwipeBack.slide` makes the iOS and macOS edge swipe look like the native back swipe:
+  the page slides away full size under the finger, the screen below parallaxes in with the
+  `MorphSource` visible, and `OpenContainer.activeProgress` is 0 while it slides. A button
+  or programmatic pop still plays the closing morph.
+- Fix: popping a `MorphPage` from code while an edge swipe was still moving could leave the
+  page stuck half closed.
+
 ## 0.2.0
 
 - New `MorphPage` and `MorphSource`: open a screen as a container morph from a `Page`-based
