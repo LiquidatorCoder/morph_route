@@ -5,7 +5,7 @@ assumed: if a rule below is not backed by a file in this repo, it does not belon
 
 ## What this repo is
 
-A **published Dart/Flutter package** (`morph_route`, version `0.2.0` in `pubspec.yaml`),
+A **published Dart/Flutter package** (`morph_route`, version `0.3.0` in `pubspec.yaml`),
 plus a demo app under `example/`.
 
 - Library source: `lib/morph_route.dart` (the public export barrel) and `lib/src/*.dart`

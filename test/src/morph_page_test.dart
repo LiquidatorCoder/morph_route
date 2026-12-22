@@ -17,6 +17,8 @@ class _Harness {
     this.nested = false,
     this.transitionDelegate = const DefaultTransitionDelegate<dynamic>(),
     this.recede = false,
+    this.swipeBack = MorphSwipeBack.morph,
+    this.textDirection = TextDirection.ltr,
   });
 
   Widget? pageChild;
@@ -24,6 +26,8 @@ class _Harness {
   final bool nested;
   final TransitionDelegate<dynamic> transitionDelegate;
   final bool recede;
+  final MorphSwipeBack swipeBack;
+  final TextDirection textDirection;
 
   final ValueNotifier<bool> pageOpen = ValueNotifier<bool>(false);
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -73,6 +77,7 @@ class _Harness {
   );
 
   Widget get app => MaterialApp(
+    builder: (context, child) => Directionality(textDirection: textDirection, child: child!),
     home: ListenableBuilder(
       listenable: Listenable.merge(<Listenable>[pageOpen, revision]),
       builder: (context, _) {
@@ -81,7 +86,14 @@ class _Harness {
           transitionDelegate: transitionDelegate,
           pages: <Page<dynamic>>[
             MaterialPage<void>(key: const ValueKey('home'), child: _home),
-            if (open) MorphPage<void>(key: _pageKey, tag: pageTag, transitionDuration: _duration, child: _detail),
+            if (open)
+              MorphPage<void>(
+                key: _pageKey,
+                tag: pageTag,
+                transitionDuration: _duration,
+                swipeBack: swipeBack,
+                child: _detail,
+              ),
           ],
           onDidRemovePage: (page) {
             removed.add(page);
@@ -350,6 +362,258 @@ void main() {
 
       expect(harness.removed, isEmpty);
       expect(find.byKey(_detailKey), findsOneWidget);
+    });
+  });
+
+  group('edge swipe (slide)', () {
+    final full = Offset.zero & _viewSize;
+
+    Rect detailRect(WidgetTester tester) => tester.getRect(find.byKey(_detailKey));
+
+    void expectFullSize(Rect rect) => _expectRect(rect, rect.topLeft & _viewSize, tolerance: 0.01);
+
+    Future<_Harness> openSlide(WidgetTester tester, {_Harness? harness}) async {
+      await useView(tester);
+      final h = harness ?? _Harness(swipeBack: MorphSwipeBack.slide);
+      await tester.pumpWidget(h.app);
+      await open(tester);
+      return h;
+    }
+
+    Future<TestGesture> drag(WidgetTester tester, double dx, {bool rtl = false}) async {
+      final sign = rtl ? -1.0 : 1.0;
+      final gesture = await tester.startGesture(Offset(rtl ? _viewSize.width - 4 : 4, 300));
+      await gesture.moveBy(Offset(30 * sign, 0));
+      await tester.pump();
+      await gesture.moveBy(Offset(dx * sign, 0));
+      await tester.pump();
+      return gesture;
+    }
+
+    void popProgrammatically(WidgetTester tester) => tester.state<NavigatorState>(find.byType(Navigator).last).pop();
+
+    Future<void> expectSlidesOut(WidgetTester tester) async {
+      var lastLeft = detailRect(tester).left;
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        if (find.byKey(_detailKey).evaluate().isEmpty) break;
+        final rect = detailRect(tester);
+        expectFullSize(rect);
+        expect(rect.top, 0);
+        expect(rect.left, greaterThanOrEqualTo(lastLeft - 0.01));
+        expect(find.byKey(_sourceKey), findsOneWidget);
+        lastLeft = rect.left;
+      }
+      await tester.pumpAndSettle();
+      expect(find.byKey(_detailKey), findsNothing);
+    }
+
+    iosTest('page slides full size, the screen below parallaxes, the source shows', (tester) async {
+      await useView(tester);
+      final harness = _Harness(swipeBack: MorphSwipeBack.slide, recede: true);
+      await tester.pumpWidget(harness.app);
+      final home = sourceRect(tester);
+      await open(tester);
+
+      final gesture = await drag(tester, 100);
+      final first = detailRect(tester);
+      expectFullSize(first);
+      expect(first.left, greaterThan(50));
+      await gesture.moveBy(const Offset(300, 0));
+      await tester.pump();
+      final rect = detailRect(tester);
+      expectFullSize(rect);
+      expect(rect.left, closeTo(first.left + 300, 0.01));
+
+      final value = 1 - rect.left / _viewSize.width;
+      expect(find.byKey(_sourceKey), findsOneWidget);
+      expect(sourceVisible(tester), isTrue);
+      expect(OpenContainer.activeProgress.value, 0);
+      _expectRect(sourceRect(tester), home.shift(Offset(-_viewSize.width / 3 * value, 0)));
+
+      await gesture.up();
+      await expectSlidesOut(tester);
+      expect(harness.removed.single.key, _pageKey);
+      expect(sourceVisible(tester), isTrue);
+      expect(sourceRect(tester), home);
+      expect(OpenContainer.activeProgress.value, 0);
+      expect(tester.takeException(), isNull);
+    });
+
+    iosTest('a fling pops, again after reopening', (tester) async {
+      final harness = await openSlide(tester);
+      for (var i = 0; i < 2; i++) {
+        if (i > 0) await open(tester);
+        await tester.flingFrom(const Offset(4, 300), const Offset(150, 0), 2000);
+        await tester.pump();
+        await expectSlidesOut(tester);
+      }
+      expect(harness.removed, hasLength(2));
+      expect(tester.takeException(), isNull);
+    });
+
+    for (final slide in <bool>[true, false]) {
+      iosTest('the transition kept by the screen below mounts after the page is gone (slide: $slide)', (tester) async {
+        await openSlide(tester);
+        if (slide) {
+          await tester.flingFrom(const Offset(4, 300), const Offset(150, 0), 2000);
+        } else {
+          popProgrammatically(tester);
+        }
+        await tester.pumpAndSettle();
+        expect(find.byKey(_detailKey), findsNothing);
+        final kept = ModalRoute.of(tester.element(find.byKey(_sourceKey)))!.receivedTransition!;
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Builder(
+              builder: (context) =>
+                  kept(context, kAlwaysCompleteAnimation, kAlwaysDismissedAnimation, false, const SizedBox())!,
+            ),
+          ),
+        );
+
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    for (final distance in <double>[0, 100]) {
+      iosTest('cancel after ${distance}px hides the source again and a later pop morphs', (tester) async {
+        await useView(tester);
+        final harness = _Harness(swipeBack: MorphSwipeBack.slide);
+        await tester.pumpWidget(harness.app);
+        final home = sourceRect(tester);
+        await open(tester);
+
+        final gesture = await drag(tester, distance);
+        await gesture.up();
+        await tester.pumpAndSettle();
+
+        expect(detailRect(tester), full);
+        expect(harness.removed, isEmpty);
+        expect(sourceVisible(tester), isFalse);
+        expect(OpenContainer.activeProgress.value, 1);
+
+        popProgrammatically(tester);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 170));
+        expect(detailRect(tester).width, lessThan(_viewSize.width));
+        expect(OpenContainer.activeProgress.value, inExclusiveRange(0, 1));
+        await tester.pump(const Duration(milliseconds: 166));
+        _expectRect(sourceRect(tester), home, tolerance: 2, skipHeight: true);
+        await tester.pumpAndSettle();
+        expect(sourceVisible(tester), isTrue);
+        expect(OpenContainer.activeProgress.value, 0);
+        expect(tester.takeException(), isNull);
+      });
+    }
+
+    iosTest('the page State survives drag, cancel and settle', (tester) async {
+      await openSlide(
+        tester,
+        harness: _Harness(
+          swipeBack: MorphSwipeBack.slide,
+          pageChild: const _Stateful(label: 'one'),
+        ),
+      );
+      final state = tester.state<_StatefulState>(find.byType(_Stateful));
+
+      final gesture = await drag(tester, 100);
+      expect(tester.state<_StatefulState>(find.byType(_Stateful)), same(state));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(tester.state<_StatefulState>(find.byType(_Stateful)), same(state));
+    });
+
+    iosTest('programmatic pop while dragging keeps sliding', (tester) async {
+      final harness = await openSlide(tester);
+      final gesture = await drag(tester, 200);
+
+      popProgrammatically(tester);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      await gesture.moveBy(const Offset(-100, 0));
+      await expectSlidesOut(tester);
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(harness.removed.single.key, _pageKey);
+      expect(sourceVisible(tester), isTrue);
+      expect(OpenContainer.activeProgress.value, 0);
+      expect(tester.state<NavigatorState>(find.byType(Navigator).last).userGestureInProgress, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    iosTest('route removed mid-drag: screen below is back in place', (tester) async {
+      await useView(tester);
+      final harness = _Harness(swipeBack: MorphSwipeBack.slide, transitionDelegate: const _AddWithoutTransition());
+      await tester.pumpWidget(harness.app);
+      final home = sourceRect(tester);
+      harness.pageOpen.value = true;
+      await tester.pumpAndSettle();
+      final gesture = await drag(tester, 200);
+
+      harness.pageOpen.value = false;
+      await tester.pumpAndSettle();
+      await gesture.up();
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(_detailKey), findsNothing);
+      expect(sourceVisible(tester), isTrue);
+      expect(sourceRect(tester), home);
+      expect(OpenContainer.activeProgress.value, 0);
+      expect(tester.state<NavigatorState>(find.byType(Navigator).last).userGestureInProgress, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+
+    iosTest('right to left mirrors', (tester) async {
+      await useView(tester);
+      final harness = _Harness(swipeBack: MorphSwipeBack.slide, textDirection: TextDirection.rtl);
+      await tester.pumpWidget(harness.app);
+      final home = sourceRect(tester);
+      await open(tester);
+
+      final gesture = await drag(tester, 370, rtl: true);
+      expectFullSize(detailRect(tester));
+      expect(detailRect(tester).left, lessThan(-300));
+      expect(sourceRect(tester).left, greaterThan(home.left + 50));
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(harness.removed.single.key, _pageKey);
+    });
+
+    iosTest('slides with Reduce Motion', (tester) async {
+      tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(reduceMotion: true);
+      addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await openSlide(tester);
+
+      final gesture = await drag(tester, 370);
+      expectFullSize(detailRect(tester));
+      expect(detailRect(tester).left, greaterThan(300));
+      expect(find.byKey(_sourceKey), findsOneWidget);
+      await gesture.up();
+      await expectSlidesOut(tester);
+    });
+
+    iosTest('the screen below stays put while the page morphs open and closed', (tester) async {
+      await useView(tester);
+      final harness = _Harness(swipeBack: MorphSwipeBack.slide);
+      await tester.pumpWidget(harness.app);
+      final home = find.byType(Scaffold, skipOffstage: false);
+
+      await tester.tap(find.byKey(_sourceKey));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(tester.getRect(home), full);
+      }
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(_closeKey));
+      for (var i = 0; i < 10; i++) {
+        await tester.pump(const Duration(milliseconds: 30));
+        expect(tester.getRect(home), full);
+      }
+      await tester.pumpAndSettle();
     });
   });
 

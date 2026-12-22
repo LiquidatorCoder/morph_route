@@ -49,11 +49,15 @@
 //      route is pushed and popped: the rect morph and the 3D tilt are replaced
 //      by a full-screen cross-fade of the open content over the (static)
 //      closed copy. Scrim, blur, durations and `activeProgress` are unchanged.
+//  10. A finger-driven slide (`MorphSwipeBack.slide`, see `morph_page.dart`)
+//      shows the final open layout while it is translated, keeps the source
+//      widget visible and publishes an `activeProgress` of 0.
 // ----------------------------------------------------------------------------
 
 import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:flutter/cupertino.dart' show CupertinoPageTransition;
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -486,6 +490,10 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   // closing fades; the size-driven fades replace them in the full morph.
   bool _followsGesture = false;
 
+  // True while the page slides as a whole instead of morphing (see
+  // [MorphSwipeBack.slide]).
+  final ValueNotifier<bool> _sliding = ValueNotifier<bool>(false);
+
   Animation<double> _curvedFor(Animation<double> parent) {
     if (_followsGesture) return parent;
     final bool interrupted = _transitionWasInterrupted;
@@ -523,7 +531,20 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   void _publishProgress() {
     final a = animation;
-    if (a != null) OpenContainer.activeProgress.value = a.value;
+    if (a != null) OpenContainer.activeProgress.value = _sliding.value ? 0.0 : a.value;
+  }
+
+  void _startSlide() {
+    _sliding.value = true;
+    _publishProgress();
+    _toggleHideable(hide: false);
+  }
+
+  void _endSlide() {
+    if (!_sliding.value) return;
+    _sliding.value = false;
+    _publishProgress();
+    _toggleHideable(hide: true);
   }
 
   void _attachToSource() {
@@ -538,6 +559,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
         case AnimationStatus.dismissed:
           _toggleHideable(hide: false);
         case AnimationStatus.completed:
+          _endSlide();
           _toggleHideable(hide: true);
         case AnimationStatus.forward:
         case AnimationStatus.reverse:
@@ -559,7 +581,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     // while the route was open (rotation, keyboard, list scroll). The source
     // rect is read through `morphTransformTo`, so a `MorphRecede` scale on the
     // underlying screen does not skew the close target.
-    _takeMeasurements(delayForSourceRoute: true);
+    if (!_sliding.value) _takeMeasurements(delayForSourceRoute: true);
     return super.didPop(result);
   }
 
@@ -672,9 +694,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
         child: Align(
           alignment: Alignment.topLeft,
           child: AnimatedBuilder(
-            animation: animation,
+            animation: Listenable.merge(<Listenable>[animation, _sliding]),
             builder: (BuildContext context, Widget? child) {
-              if (animation.isCompleted) {
+              if (animation.isCompleted || _sliding.value) {
                 // Final layout — drop all the morphing scaffolding.
                 return SizedBox.expand(
                   child: Container(
