@@ -46,6 +46,10 @@ Every morph can now be closed with a gesture, morphs can be nested, and a long l
 - Closing onto a list item that is kept alive but not painted no longer aims at an empty rectangle.
 - `MorphPage` no longer grows out of a `MorphSource` in a hidden tab, scrolled off screen, or already in use by another
   open page. It uses the platform transition instead.
+- `MorphRecede` no longer shrinks a tab because a morph is open in another tab.
+- Closing a page that shows a bottom sheet closes the page too, and keeps the return value.
+- In apps on `material_ui`, a tile with an `InkWell` or `ListTile` no longer throws "No Material widget found" during the
+  morph.
 
 ### Other
 

@@ -160,7 +160,8 @@ On `MorphRecede`:
 ## ⚠️ Caveats
 
 - **`BackdropFilter` is real GPU work.** The package skips the `BackdropFilter` layer entirely when `blurSigma <= 0.01`, but at non-zero values it samples and blurs the underlying tree every frame of the morph. Budget accordingly on low-end devices.
-- **Tilt and hit-testing.** A tilted card has a tilted hit region. We don't accept input mid-morph anyway, so it's a non-issue in practice.
+- **Tilt and hit-testing.** A tilted card has a tilted hit region. Input is only ignored while the route is closing or being swiped, so during the opening a tap near the edge of a strongly tilted card can miss.
+- **Ink widgets and `package:flutter/material.dart`.** The closed content is copied into the route under a transparent `material_ui` `Material`. An app still on `package:flutter/material.dart` has a different `Material` class, so an `InkWell` or `ListTile` inside a `MorphSource` or `closedBuilder` needs its own `Material` inside the tile.
 
 ## Attribution
 

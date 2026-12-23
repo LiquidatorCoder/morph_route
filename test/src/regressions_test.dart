@@ -505,6 +505,167 @@ void main() {
       await tester.pumpAndSettle();
     });
   }
+
+  group('MorphRecede follows only related navigators', () {
+    const body = Key('body');
+    double widthOf(WidgetTester tester, Key key) => tester.getRect(find.byKey(key, skipOffstage: false)).width;
+    Widget receding(Key key, Widget child) => MorphRecede(
+      scaleFloor: 0.5,
+      child: SizedBox.expand(
+        key: key,
+        child: Center(child: child),
+      ),
+    );
+    Widget opener(String label, {bool root = false}) => OpenContainer<void>(
+      useRootNavigator: root,
+      closedBuilder: (context, _) => Text(label),
+      openBuilder: (context, _) => const Scaffold(),
+    );
+    Widget navigator(Widget home) => Navigator(
+      onGenerateRoute: (_) => MaterialPageRoute<void>(builder: (_) => Material(child: home)),
+    );
+
+    testWidgets('not another tab', (tester) async {
+      const a = Key('a'), b = Key('b'), above = Key('above');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: IndexedStack(
+            index: 1,
+            children: <Widget>[
+              receding(above, navigator(receding(a, const Text('tab a')))),
+              navigator(receding(b, opener('open'))),
+            ],
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      expect(widthOf(tester, b), 400);
+      expect(widthOf(tester, a), 800);
+      expect(widthOf(tester, above), 800);
+    });
+
+    testWidgets('a nested navigator under it, and the root navigator over it', (tester) async {
+      for (final bool root in <bool>[false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(root),
+            home: receding(body, navigator(Center(child: opener('open', root: root)))),
+          ),
+        );
+        await tester.tap(find.text('open'));
+        await tester.pumpAndSettle();
+        expect(widthOf(tester, body), 400, reason: 'root: $root');
+        await tester.pumpWidget(const SizedBox());
+      }
+
+      await tester.pumpWidget(MaterialApp(home: navigator(receding(body, opener('open', root: true)))));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      expect(widthOf(tester, body), 400, reason: 'inside a nested navigator');
+    });
+  });
+
+  for (final (double offset, bool morphs) in <(double, bool)>[(120, false), (80, true)]) {
+    testWidgets('a source scrolled ${morphs ? 'partly' : 'fully'} out of an inner viewport', (tester) async {
+      final open = ValueNotifier<bool>(false);
+      addTearDown(open.dispose);
+      final scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: ValueListenableBuilder<bool>(
+            valueListenable: open,
+            builder: (context, value, _) => Navigator(
+              pages: <Page<dynamic>>[
+                MaterialPage<void>(
+                  key: const ValueKey('home'),
+                  child: Scaffold(
+                    body: Center(
+                      child: SizedBox(
+                        height: 200,
+                        child: ListView(
+                          controller: scroll,
+                          children: const <Widget>[
+                            MorphSource(tag: 'a', child: SizedBox(height: 100)),
+                            SizedBox(height: 1000),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (value) const MorphPage<void>(key: ValueKey('page'), tag: 'a', child: Scaffold()),
+              ],
+              onDidRemovePage: (_) {},
+            ),
+          ),
+        ),
+      );
+      scroll.jumpTo(offset);
+      await tester.pump();
+      open.value = true;
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(OpenContainer.activeProgress.value, morphs ? greaterThan(0) : 0);
+      await tester.pumpAndSettle();
+    });
+  }
+
+  testWidgets('closeContainer closes a bottom sheet and the container, with the value', (tester) async {
+    final h = _Handles();
+    final scaffold = GlobalKey<ScaffoldState>();
+    await tester.pumpWidget(
+      _app(
+        _container(
+          h,
+          page: Scaffold(
+            key: scaffold,
+            body: const SizedBox.expand(key: _detail),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(_tile));
+    await tester.pumpAndSettle();
+    scaffold.currentState!.showBottomSheet((_) => const SizedBox(height: 100, child: Text('sheet')));
+    await tester.pumpAndSettle();
+
+    h.close!(returnValue: 'x');
+    await tester.pumpAndSettle();
+
+    expect(find.text('sheet'), findsNothing);
+    expect(find.byKey(_detail), findsNothing);
+    expect(h.closed, <String?>['x']);
+    _expectTileShown(tester);
+  });
+
+  testWidgets('an InkWell and a ListTile survive the flight', (tester) async {
+    final h = _Handles();
+    await tester.pumpWidget(
+      _app(
+        _container(
+          h,
+          content: Column(
+            children: <Widget>[
+              InkWell(onTap: () {}, child: const Text('ink')),
+              const Expanded(
+                child: ClipRect(child: ListTile(title: Text('list'))),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.tapAt(tester.getTopLeft(find.byKey(_tile)) + const Offset(90, 10));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 30));
+
+    expect(tester.takeException(), isNull);
+    await tester.pumpAndSettle();
+  });
 }
 
 class _AddWithoutTransition extends TransitionDelegate<void> {

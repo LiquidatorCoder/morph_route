@@ -36,8 +36,10 @@ import 'reduce_motion.dart';
 /// "Remove animations": `MediaQuery.disableAnimations`), no scale or
 /// translation is applied: the child stays at identity at every progress.
 ///
-/// By default it follows the morph routes opened above it. Routes already live
-/// when it is built (the one it sits in, or one under its page) are ignored.
+/// By default it follows the morph routes opened above it, on a navigator that
+/// contains this widget or is contained by it (not one in another tab). Routes
+/// already live when it is built (the one it sits in, or one under its page)
+/// are ignored.
 /// While no morph route is live it follows [OpenContainer.activeProgress].
 class MorphRecede extends StatefulWidget {
   /// Creates a widget that recedes [child] as a morph route opens.
@@ -87,19 +89,40 @@ class MorphRecede extends StatefulWidget {
 }
 
 class _MorphRecedeState extends State<MorphRecede> {
-  late final Set<Object> _ignored;
+  // Whether to follow each live route, decided once per route.
+  final Map<Route<Object?>, bool> _follows = <Route<Object?>, bool>{};
   late final Listenable _morphs = Listenable.merge(<Listenable>[morphProgress, OpenContainer.activeProgress]);
 
   @override
   void initState() {
     super.initState();
-    _ignored = morphProgress.live.toSet();
+    for (final Route<Object?> route in morphProgress.live) {
+      _follows[route] = false;
+    }
   }
 
   double get _raw {
     final ValueListenable<double>? progress = widget.progress;
     if (progress != null) return progress.value;
-    return morphProgress.isEmpty ? OpenContainer.activeProgress.value : morphProgress.maxExcept(_ignored);
+    _follows.removeWhere((Route<Object?> route, _) => !morphProgress.contains(route));
+    if (morphProgress.isEmpty) return OpenContainer.activeProgress.value;
+    return morphProgress.maxWhere((Route<Object?> route) => _follows[route] ??= _isRelated(route));
+  }
+
+  // Whether the route's navigator and this widget are on one branch of the
+  // tree: not so for a morph in another tab's navigator.
+  bool _isRelated(Route<Object?> route) {
+    final BuildContext? navigator = route.navigator?.context;
+    return navigator != null && (_isBelow(context, navigator) || _isBelow(navigator, context));
+  }
+
+  static bool _isBelow(BuildContext child, BuildContext ancestor) {
+    var found = false;
+    child.visitAncestorElements((Element element) {
+      found = identical(element, ancestor);
+      return !found;
+    });
+    return found;
   }
 
   @override

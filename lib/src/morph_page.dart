@@ -63,7 +63,7 @@ class _MorphSourceState extends State<MorphSource> {
   }
 
   // Laid out under the navigator, not in a hidden IndexedStack or Visibility
-  // branch, and at least partly on screen.
+  // branch, and at least partly visible.
   bool _isShownBelow(BuildContext navigatorContext) {
     final RenderObject? render = context.findRenderObject();
     if (render is! RenderBox || !render.attached || !render.hasSize) return false;
@@ -75,8 +75,18 @@ class _MorphSourceState extends State<MorphSource> {
     if (!isBelow || !Visibility.of(context)) return false;
     final RenderObject? navigator = navigatorContext.findRenderObject();
     if (navigator is! RenderBox || !navigator.hasSize) return true;
-    final Rect rect = MatrixUtils.transformRect(morphTransformTo(render, navigator), Offset.zero & render.size);
-    return rect.isFinite && rect.overlaps(Offset.zero & navigator.size);
+    Rect visible = MatrixUtils.transformRect(morphTransformTo(render, navigator), Offset.zero & render.size);
+    if (!visible.isFinite) return false;
+    visible = visible.intersect(Offset.zero & navigator.size);
+    // Scrolled out of an inner viewport it can still be laid out on screen.
+    for (RenderObject child = render; child != navigator && child.parent != null; child = child.parent!) {
+      final RenderObject parent = child.parent!;
+      final Rect? clip = parent.describeApproximatePaintClip(child);
+      if (clip != null) {
+        visible = visible.intersect(MatrixUtils.transformRect(morphTransformTo(parent, navigator), clip));
+      }
+    }
+    return !visible.isEmpty;
   }
 
   @override

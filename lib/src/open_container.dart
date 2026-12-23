@@ -70,13 +70,13 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransition;
-import 'package:flutter/foundation.dart' show clampDouble, defaultTargetPlatform;
+import 'package:flutter/foundation.dart' show ValueListenable, clampDouble, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show PredictiveBackEvent;
 import 'package:flutter/widgets.dart';
-import 'package:material_ui/material_ui.dart' show MaterialRouteTransitionMixin;
+import 'package:material_ui/material_ui.dart' show Material, MaterialRouteTransitionMixin, MaterialType;
 
 import 'morph_progress.dart';
 import 'morph_recede_marker.dart';
@@ -539,6 +539,10 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   // [MorphSwipeBack.slide]).
   final ValueNotifier<bool> _sliding = ValueNotifier<bool>(false);
 
+  // The route below may keep and rebuild our delegated transition after we are
+  // disposed, and a disposed notifier takes no listeners.
+  ValueListenable<bool> get _slidingListenable => _isDisposed ? const AlwaysStoppedAnimation<bool>(false) : _sliding;
+
   Animation<double> _curvedFor(Animation<double> parent) {
     if (_followsGesture) return parent;
     final bool interrupted = _transitionWasInterrupted;
@@ -629,7 +633,8 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     // while the route was open (rotation, keyboard, list scroll). The source
     // rect is read through `morphTransformTo`, so a `MorphRecede` scale on the
     // underlying screen does not skew the close target.
-    if (!_sliding.value) _takeMeasurements(delayForSourceRoute: true);
+    // A pop that only removes a local history entry leaves the route open.
+    if (!_sliding.value && !willHandlePopInternally) _takeMeasurements(delayForSourceRoute: true);
     return super.didPop(result);
   }
 
@@ -640,6 +645,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     _curvedAnimation?.dispose();
     _curvedAnimation = null;
     morphProgress.remove(this);
+    _sliding.dispose();
     final _HideableState? source = hideableKey.currentState;
     if (source != null && (!source.isVisible || !source.isInTree)) {
       // Route may be disposed without dismissing its animation if it's
@@ -723,7 +729,13 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   Widget get _closedCopy => _wrappedClosedChild ??= _inSourceContext(_closedChild);
 
   Widget _inSourceContext(Widget child) {
-    Widget result = _themes?.wrap(child) ?? child;
+    // Ink needs a Material, which the route has none of. The source's own text
+    // style wins.
+    Widget result = Material(
+      type: MaterialType.transparency,
+      textStyle: _sourceTextStyle,
+      child: _themes?.wrap(child) ?? child,
+    );
     if (_sourceDirection != null) result = Directionality(textDirection: _sourceDirection!, child: result);
     if (_sourceMedia != null) result = MediaQuery(data: _sourceMedia!, child: result);
     return ExcludeFocus(child: result);
@@ -776,6 +788,11 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   void closeContainer({T? returnValue}) {
     // False once popping, removed or disposed.
     if (!isActive) return;
+    // Local history entries (a bottom sheet) would take the pop instead.
+    while (isCurrent && willHandlePopInternally) {
+      navigator!.pop();
+    }
+    if (!isActive) return;
     if (isCurrent) {
       navigator!.pop(returnValue);
     } else {
@@ -796,7 +813,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     Widget? child,
   ) {
     return ValueListenableBuilder<bool>(
-      valueListenable: _sliding,
+      valueListenable: _slidingListenable,
       child: child,
       builder: (BuildContext context, bool sliding, Widget? child) => CupertinoPageTransition(
         primaryRouteAnimation: kAlwaysCompleteAnimation,
@@ -819,7 +836,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
       child: !_slides
           ? child
           : ValueListenableBuilder<bool>(
-              valueListenable: _sliding,
+              valueListenable: _slidingListenable,
               child: child,
               builder: (BuildContext context, bool sliding, Widget? child) => CupertinoPageTransition(
                 primaryRouteAnimation: sliding ? animation : kAlwaysCompleteAnimation,
@@ -858,7 +875,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
           child: Align(
             alignment: Alignment.topLeft,
             child: AnimatedBuilder(
-              animation: Listenable.merge(<Listenable>[animation, _sliding]),
+              animation: Listenable.merge(<Listenable>[animation, _slidingListenable]),
               builder: (BuildContext context, Widget? child) {
                 if (animation.isCompleted || _sliding.value) {
                   // Final layout — drop all the morphing scaffolding.

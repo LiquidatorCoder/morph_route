@@ -38,7 +38,7 @@ class RenderMorphRecedeMarker extends RenderProxyBox {
 
 /// The transform from [source] to [ancestor], like `source.getTransformTo(ancestor)`
 /// but skipping the transforms of every `MorphRecede` between them.
-Matrix4 morphTransformTo(RenderBox source, RenderBox ancestor) {
+Matrix4 morphTransformTo(RenderObject source, RenderBox ancestor) {
   var transform = Matrix4.identity();
   RenderObject current = source;
   while (true) {
