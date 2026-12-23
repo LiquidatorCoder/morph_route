@@ -42,6 +42,7 @@ Every morph can now be closed with a gesture, morphs can be nested, and a long l
 - "setState() called when widget tree was locked" with a `MorphRecede` above the navigator.
 - Closing a morph before its first frame crashed.
 - The border of a tile turned dark grey during the morph when only one end had a border.
+- A tile with a border jumped by a pixel or two as the morph started and landed.
 - A coloured `scrimColor` passed through grey as it faded in.
 - Closing onto a list item that is kept alive but not painted no longer aims at an empty rectangle.
 - `MorphPage` no longer grows out of a `MorphSource` in a hidden tab, scrolled off screen, or already in use by another

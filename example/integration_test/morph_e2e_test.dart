@@ -180,10 +180,14 @@ void main() {
       }
     }
 
+    // Slowed so one long frame on a slow machine cannot skip the end.
+    addTearDown(() => timeDilation = 1.0);
+    timeDilation = 8;
     SchedulerBinding.instance.addPostFrameCallback(sample);
     await tester.tap(_close);
     await tester.pumpAndSettle();
     sampling = false;
+    timeDilation = 1.0;
     final landed = tester.getRect(find.byIcon(Icons.north_east));
     debugPrint('ROTATE lastInFlight=$lastInFlight landed=$landed');
     expect(lastInFlight, isNotNull);

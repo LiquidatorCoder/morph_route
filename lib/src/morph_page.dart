@@ -280,6 +280,10 @@ class _MorphPageRoute<T> extends _OpenContainerRoute<T> {
   static CloseContainerBuilder _closedBuilderOf(Widget child) =>
       (BuildContext context, VoidCallback action) => child;
 
+  // A MorphSource draws no card at rest, so its child has the whole box.
+  @override
+  EdgeInsetsGeometry get _closedPadding => EdgeInsets.zero;
+
   @override
   void _didMeasureSource(Size size) {
     final ShapeBorder shape = _closedShape;

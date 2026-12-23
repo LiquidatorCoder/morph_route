@@ -518,6 +518,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   void _didMeasureSource(Size size) {}
 
+  // The room the closed card's border takes from its content at rest.
+  EdgeInsetsGeometry get _closedPadding => _shapeTween.begin!.dimensions;
+
   // True while a finger-driven swipe owns the transition: the frame follows the
   // raw animation value (no curve). Only the Reduce Motion path still reads the
   // closing fades; the size-driven fades replace them in the full morph.
@@ -913,7 +916,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
                 final Widget content = Container(
                   clipBehavior: Clip.antiAlias,
-                  decoration: ShapeDecoration(
+                  decoration: _CardDecoration(
                     color: fades.color.transform(clampDouble(fadeDriver.value, 0.0, 1.0)),
                     shape: shape,
                     shadows: currentShadows,
@@ -930,8 +933,14 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                           height: _rectTween.begin!.height,
                           child: (hideableKey.currentState?.isInTree ?? false)
                               ? null
-                              : IgnorePointer(
-                                  child: FadeTransition(opacity: _fadeFor(fades.tile, fadeDriver), child: _closedCopy),
+                              : Padding(
+                                  padding: _closedPadding,
+                                  child: IgnorePointer(
+                                    child: FadeTransition(
+                                      opacity: _fadeFor(fades.tile, fadeDriver),
+                                      child: _closedCopy,
+                                    ),
+                                  ),
                                 ),
                         ),
                       ),
@@ -943,7 +952,10 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                         child: SizedBox(
                           width: _rectTween.end!.width,
                           height: _rectTween.end!.height,
-                          child: FadeTransition(opacity: _fadeFor(fades.page, fadeDriver), child: _openChild),
+                          child: Padding(
+                            padding: openShape.dimensions,
+                            child: FadeTransition(opacity: _fadeFor(fades.page, fadeDriver), child: _openChild),
+                          ),
                         ),
                       ),
                     ],
@@ -1040,12 +1052,12 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                       opacity: _fadeFor(closedOpacityTween, animation),
                       child: Container(
                         clipBehavior: Clip.antiAlias,
-                        decoration: ShapeDecoration(
+                        decoration: _CardDecoration(
                           color: closedColor,
                           shape: _shapeTween.begin!,
                           shadows: _shadowsTween.transform(0),
                         ),
-                        child: _closedCopy,
+                        child: Padding(padding: _closedPadding, child: _closedCopy),
                       ),
                     ),
                   ),
@@ -1056,8 +1068,12 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
             opacity: curvedAnimation,
             child: Container(
               clipBehavior: Clip.antiAlias,
-              decoration: ShapeDecoration(color: openColor, shape: openShape, shadows: openShadows),
-              child: SizedBox(width: _rectTween.end!.width, height: _rectTween.end!.height, child: _openChild),
+              decoration: _CardDecoration(color: openColor, shape: openShape, shadows: openShadows),
+              child: SizedBox(
+                width: _rectTween.end!.width,
+                height: _rectTween.end!.height,
+                child: Padding(padding: openShape.dimensions, child: _openChild),
+              ),
             ),
           ),
         ],
@@ -1082,6 +1098,15 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   @override
   String? get barrierLabel => null;
+}
+
+// A card that does not pad its child by the border: the morph lerps the border,
+// so each child is instead padded by its own end's width.
+class _CardDecoration extends ShapeDecoration {
+  const _CardDecoration({super.color, required super.shape, super.shadows});
+
+  @override
+  EdgeInsetsGeometry get padding => EdgeInsets.zero;
 }
 
 class _ClampUnit extends Animatable<double> {
