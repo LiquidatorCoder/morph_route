@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 
 /// Marks one side of a `MorphRecede` transform pair.
 class MorphRecedeMarker extends SingleChildRenderObjectWidget {
+  /// Creates one side of the pair.
   const MorphRecedeMarker({super.key, required this.isInner, super.child});
 
   /// True for the marker inside the transforms, false for the one outside.
@@ -26,9 +27,12 @@ class MorphRecedeMarker extends SingleChildRenderObjectWidget {
   }
 }
 
+/// Render object of a [MorphRecedeMarker].
 class RenderMorphRecedeMarker extends RenderProxyBox {
+  /// Creates one side of the pair.
   RenderMorphRecedeMarker({required this.isInner});
 
+  /// See [MorphRecedeMarker.isInner].
   bool isInner;
 }
 

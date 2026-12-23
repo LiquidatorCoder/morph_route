@@ -21,7 +21,8 @@
 //      screen progressively goes out of focus during the transition.
 //   4. Added `activeProgress` — a static `ValueNotifier<double>` published
 //      every animation tick so widgets outside the route (e.g. the home shell)
-//      can react in lock-step (used to drive the scale-down recede).
+//      can react in lock-step (used to drive the scale-down recede). With
+//      several morph routes open it is the max over them (`morph_progress.dart`).
 //   5. Added `reverseTransitionDuration` — defaults to `transitionDuration`
 //      to match upstream behavior, but can be overridden so the close runs
 //      faster than the open ("exits should be snappier than entrances").
@@ -52,20 +53,36 @@
 //  10. A finger-driven slide (`MorphSwipeBack.slide`, see `morph_page.dart`)
 //      shows the final open layout while it is translated, keeps the source
 //      widget visible and publishes an `activeProgress` of 0.
+//  11. Every morph route closes interactively (`morph_back.dart`): the iOS and
+//      macOS edge swipe and Android predictive back, released with a spring.
+//  12. Added `curve`, `reverseCurve` and `peakCornerRadius`.
+//  13. The closed copy in flight keeps the source's inherited themes,
+//      `MediaQuery` and `Directionality`; the page takes its text and icon
+//      defaults from the source.
+//  14. The fades are explicit sequences per direction instead of flipped
+//      weights (`_Fades`), and an outline on one end only fades in its own colour.
+//  15. `closeContainer` only ever closes its own route, a second `openContainer`
+//      is ignored while the first route is alive, and a route removed without
+//      a pop animation gives the source back.
 // ----------------------------------------------------------------------------
 
 import 'dart:math' as math;
 import 'dart:ui';
 
-import 'package:flutter/cupertino.dart' show CupertinoPageTransition;
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoPageTransition;
+import 'package:flutter/foundation.dart' show clampDouble, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart' show PredictiveBackEvent;
+import 'package:flutter/widgets.dart';
+import 'package:material_ui/material_ui.dart' show MaterialRouteTransitionMixin;
 
+import 'morph_progress.dart';
 import 'morph_recede_marker.dart';
 import 'reduce_motion.dart';
 
+part 'morph_back.dart';
 part 'morph_page.dart';
 
 /// Signature for `action` callback function provided to [OpenContainer.openBuilder].
@@ -80,8 +97,13 @@ typedef OpenContainerBuilder<S> = Widget Function(BuildContext context, CloseCon
 typedef CloseContainerBuilder = Widget Function(BuildContext context, VoidCallback action);
 
 /// The [OpenContainer] widget's fade transition type.
+///
+/// Opening and closing have their own timings. A transition reversed mid-flight
+/// retraces its way, and while a gesture owns it (and always for [MorphPage])
+/// the fades follow the card's size instead.
 enum ContainerTransitionType {
-  /// Fades the incoming element in over the outgoing element.
+  /// Cross-fades the two elements over a short overlap, the outgoing one
+  /// leaving first.
   fade,
 
   /// Fades the outgoing element out, then fades the incoming element in once
@@ -99,12 +121,16 @@ typedef ClosedCallback<S> = void Function(S data);
 /// 3D tilt are replaced by a full-screen cross-fade of the open content over
 /// the closed tile; scrim, blur, durations and [activeProgress] are unchanged.
 /// The setting is read when the route is pushed and popped.
+///
+/// The open container closes interactively: with an edge swipe on iOS and
+/// macOS, and with predictive back on Android (see [swipeBack]).
 @optionalTypeArgs
 class OpenContainer<T extends Object?> extends StatefulWidget {
+  /// Creates a container that opens [openBuilder] out of [closedBuilder].
   const OpenContainer({
     super.key,
-    this.closedColor = Colors.white,
-    this.openColor = Colors.white,
+    this.closedColor = const Color(0xFFFFFFFF),
+    this.openColor = const Color(0xFFFFFFFF),
     this.middleColor,
     this.closedShape = const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4.0))),
     this.openShape = const RoundedRectangleBorder(),
@@ -120,32 +146,51 @@ class OpenContainer<T extends Object?> extends StatefulWidget {
     this.clipBehavior = Clip.antiAlias,
     this.closedShadows,
     this.openShadows,
-    this.scrimColor = Colors.transparent,
+    this.scrimColor = const Color(0x00000000),
     this.closedBlurSigma = 0.0,
     this.openBlurSigma = 0.0,
     this.peakTiltY = 0.0,
     this.peakTiltX = 0.0,
     this.tiltPerspective = 0.0015,
+    this.curve = Curves.fastOutSlowIn,
+    this.reverseCurve,
+    this.peakCornerRadius = 0.0,
+    this.swipeBack = MorphSwipeBack.morph,
   });
 
-  /// Live progress (0–1) of the currently open container, published every
-  /// animation tick. Stays at 0 when no container is open. Assumes at most
-  /// one open container on screen at a time.
-  static final ValueNotifier<double> activeProgress = ValueNotifier<double>(0.0);
+  /// Live progress (0–1) of the morph routes, published every animation tick:
+  /// the max over all of them when several are open, 0 when none is.
+  static final ValueNotifier<double> activeProgress = morphProgress.active;
 
+  /// Color of the card when closed.
   final Color closedColor;
+
+  /// Color of the card when open.
   final Color openColor;
 
   /// Background color during the transition when [transitionType] is
-  /// [ContainerTransitionType.fadeThrough]. Defaults to [ThemeData.canvasColor].
+  /// [ContainerTransitionType.fadeThrough]. Defaults to [openColor].
   final Color? middleColor;
 
+  /// Shape of the card when closed.
   final ShapeBorder closedShape;
+
+  /// Shape of the card when open.
   final ShapeBorder openShape;
+
+  /// Called with the route's result when the container starts to close.
   final ClosedCallback<T?>? onClosed;
+
+  /// Builds the closed content. Call its `action` to open the container.
   final CloseContainerBuilder closedBuilder;
+
+  /// Builds the open content. Call its `action` to close the container.
   final OpenContainerBuilder<T> openBuilder;
+
+  /// Whether a tap anywhere on the closed content opens the container.
   final bool tappable;
+
+  /// Duration of the opening morph.
   final Duration transitionDuration;
 
   /// Duration for the closing morph. Defaults to [transitionDuration] when
@@ -156,10 +201,19 @@ class OpenContainer<T extends Object?> extends StatefulWidget {
   /// Type of fade transition between closed and open content.
   final ContainerTransitionType transitionType;
 
+  /// Whether the route is pushed on the root navigator instead of the nearest.
   final bool useRootNavigator;
+
+  /// Settings of the pushed route.
   final RouteSettings? routeSettings;
+
+  /// How the closed card clips its content.
   final Clip clipBehavior;
+
+  /// Shadows of the card when closed.
   final List<BoxShadow>? closedShadows;
+
+  /// Shadows of the card when open.
   final List<BoxShadow>? openShadows;
 
   /// Color washed over the screen during the transition. Defaults to
@@ -195,10 +249,28 @@ class OpenContainer<T extends Object?> extends StatefulWidget {
   /// pronounced enough to feel 3D, subtle enough to avoid distortion.
   final double tiltPerspective;
 
+  /// Curve of the opening morph.
+  final Curve curve;
+
+  /// Curve of the closing morph. Null (the default) uses [curve] flipped. A
+  /// close that interrupts the opening retraces [curve].
+  final Curve? reverseCurve;
+
+  /// Smallest corner radius of the card mid-flight, following `sin(π·t)` like
+  /// the tilt, so both endpoints keep their own shape. Applies to
+  /// [RoundedRectangleBorder] shapes only. Default 0.
+  final double peakCornerRadius;
+
+  /// What the back gesture does: the iOS and macOS edge swipe, or Android
+  /// predictive back. [MorphSwipeBack.none] turns it off.
+  final MorphSwipeBack swipeBack;
+
   @override
   State<OpenContainer<T?>> createState() => OpenContainerState<T>();
 }
 
+/// State of an [OpenContainer], reachable through a [GlobalKey] to open it
+/// from code.
 @optionalTypeArgs
 class OpenContainerState<T> extends State<OpenContainer<T?>> {
   // Hides the closed widget in the source route while the container is open
@@ -210,33 +282,47 @@ class OpenContainerState<T> extends State<OpenContainer<T?>> {
   // into the route's own copy.
   final GlobalKey _closedBuilderKey = GlobalKey();
 
+  // The last route pushed; it owns the GlobalKeys until it is disposed.
+  _OpenContainerRoute<T>? _route;
+
+  /// Whether the container's route is alive, which includes its closing
+  /// animation.
+  bool get isOpen => _route != null && !_route!._isDisposed;
+
+  /// Opens the container. Does nothing while [isOpen].
   Future<void> openContainer() async {
-    final Color middleColor = widget.middleColor ?? Theme.of(context).canvasColor;
-    final T? data = await Navigator.of(context, rootNavigator: widget.useRootNavigator).push(
-      _OpenContainerRoute<T>(
-        closedColor: widget.closedColor,
-        openColor: widget.openColor,
-        middleColor: middleColor,
-        closedShape: widget.closedShape,
-        openShape: widget.openShape,
-        closedBuilder: widget.closedBuilder,
-        openBuilder: widget.openBuilder,
-        hideableKey: _hideableKey,
-        closedBuilderKey: _closedBuilderKey,
-        transitionDuration: widget.transitionDuration,
-        reverseTransitionDuration: widget.reverseTransitionDuration ?? widget.transitionDuration,
-        transitionType: widget.transitionType,
-        routeSettings: widget.routeSettings,
-        closedShadows: widget.closedShadows,
-        openShadows: widget.openShadows,
-        scrimColor: widget.scrimColor,
-        closedBlurSigma: widget.closedBlurSigma,
-        openBlurSigma: widget.openBlurSigma,
-        peakTiltY: widget.peakTiltY,
-        peakTiltX: widget.peakTiltX,
-        tiltPerspective: widget.tiltPerspective,
-      ),
+    if (isOpen) return;
+    // Before `_route` is set: a throw here must not leave the container stuck.
+    final NavigatorState navigator = Navigator.of(context, rootNavigator: widget.useRootNavigator);
+    final Color middleColor = widget.middleColor ?? widget.openColor;
+    final _OpenContainerRoute<T> route = _route = _OpenContainerRoute<T>(
+      closedColor: widget.closedColor,
+      openColor: widget.openColor,
+      middleColor: middleColor,
+      closedShape: widget.closedShape,
+      openShape: widget.openShape,
+      closedBuilder: widget.closedBuilder,
+      openBuilder: widget.openBuilder,
+      hideableKey: _hideableKey,
+      closedBuilderKey: _closedBuilderKey,
+      transitionDuration: widget.transitionDuration,
+      reverseTransitionDuration: widget.reverseTransitionDuration ?? widget.transitionDuration,
+      transitionType: widget.transitionType,
+      routeSettings: widget.routeSettings,
+      closedShadows: widget.closedShadows,
+      openShadows: widget.openShadows,
+      scrimColor: widget.scrimColor,
+      closedBlurSigma: widget.closedBlurSigma,
+      openBlurSigma: widget.openBlurSigma,
+      peakTiltY: widget.peakTiltY,
+      peakTiltX: widget.peakTiltX,
+      tiltPerspective: widget.tiltPerspective,
+      curve: widget.curve,
+      reverseCurve: widget.reverseCurve,
+      peakCornerRadius: widget.peakCornerRadius,
+      swipeBack: widget.swipeBack,
     );
+    final T? data = await navigator.push(route);
     if (widget.onClosed != null) {
       widget.onClosed!(data);
     }
@@ -257,7 +343,10 @@ class OpenContainerState<T> extends State<OpenContainer<T?>> {
 
     return _Hideable(
       key: _hideableKey,
-      child: GestureDetector(onTap: widget.tappable ? openContainer : null, child: closed),
+      child: Semantics(
+        button: widget.tappable ? true : null,
+        child: GestureDetector(onTap: widget.tappable ? openContainer : null, child: closed),
+      ),
     );
   }
 }
@@ -315,7 +404,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     required this.hideableKey,
     required this.closedBuilderKey,
     required this.transitionDuration,
-    required Duration reverseTransitionDuration,
+    required this._reverseTransitionDuration,
     required this.transitionType,
     required RouteSettings? routeSettings,
     required this.closedShadows,
@@ -326,84 +415,19 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     required this.peakTiltY,
     required this.peakTiltX,
     required this.tiltPerspective,
-    bool sizeDriven = false,
-  }) : _sizeFades = sizeDriven ? _SizeFades(closedColor: closedColor, openColor: openColor) : null,
-       _shadowsTween = _getShadowsTween(closedShadows, openShadows),
-       _shapeTween = ShapeBorderTween(begin: closedShape, end: openShape),
-       _colorTween = _getColorTween(
-         transitionType: transitionType,
-         closedColor: closedColor,
-         openColor: openColor,
-         middleColor: middleColor,
-       ),
-       _closedOpacityTween = _getClosedOpacityTween(transitionType),
-       _openOpacityTween = _getOpenOpacityTween(transitionType),
-       _scrimTween = ColorTween(begin: Colors.transparent, end: scrimColor),
+    required this.curve,
+    required this.reverseCurve,
+    required this.peakCornerRadius,
+    required this._swipeBack,
+    this.sizeDriven = false,
+  }) : _shadowsTween = _getShadowsTween(closedShadows, openShadows),
+       _shapeTween = _ShapeTween(begin: closedShape, end: openShape),
+       _openFades = _Fades.opening(transitionType, closedColor, middleColor, openColor),
+       _closeFades = _Fades.closing(transitionType, closedColor, middleColor, openColor),
+       // From the scrim's own colour: transparent black would pass through grey.
+       _scrimTween = ColorTween(begin: scrimColor.withValues(alpha: 0), end: scrimColor),
        _blurTween = Tween<double>(begin: closedBlurSigma, end: openBlurSigma),
-       _reverseTransitionDuration = reverseTransitionDuration,
        super(settings: routeSettings);
-
-  static _FlippableTweenSequence<Color?> _getColorTween({
-    required ContainerTransitionType transitionType,
-    required Color closedColor,
-    required Color openColor,
-    required Color middleColor,
-  }) {
-    switch (transitionType) {
-      case ContainerTransitionType.fade:
-        // closed held → lerp closed→open → open held.
-        return _FlippableTweenSequence<Color?>(<TweenSequenceItem<Color?>>[
-          TweenSequenceItem<Color>(tween: ConstantTween<Color>(closedColor), weight: 1 / 5),
-          TweenSequenceItem<Color?>(
-            tween: ColorTween(begin: closedColor, end: openColor),
-            weight: 1 / 5,
-          ),
-          TweenSequenceItem<Color>(tween: ConstantTween<Color>(openColor), weight: 3 / 5),
-        ]);
-      case ContainerTransitionType.fadeThrough:
-        // closed → middle → open.
-        return _FlippableTweenSequence<Color?>(<TweenSequenceItem<Color?>>[
-          TweenSequenceItem<Color?>(
-            tween: ColorTween(begin: closedColor, end: middleColor),
-            weight: 1 / 5,
-          ),
-          TweenSequenceItem<Color?>(
-            tween: ColorTween(begin: middleColor, end: openColor),
-            weight: 4 / 5,
-          ),
-        ]);
-    }
-  }
-
-  static _FlippableTweenSequence<double> _getClosedOpacityTween(ContainerTransitionType transitionType) {
-    switch (transitionType) {
-      case ContainerTransitionType.fade:
-        return _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
-          TweenSequenceItem<double>(tween: ConstantTween<double>(1.0), weight: 1),
-        ]);
-      case ContainerTransitionType.fadeThrough:
-        return _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
-          TweenSequenceItem<double>(tween: Tween<double>(begin: 1.0, end: 0.0), weight: 1 / 5),
-          TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 4 / 5),
-        ]);
-    }
-  }
-
-  static _FlippableTweenSequence<double> _getOpenOpacityTween(ContainerTransitionType transitionType) {
-    switch (transitionType) {
-      case ContainerTransitionType.fade:
-        return _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
-          TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 1 / 5),
-          TweenSequenceItem<double>(tween: Tween<double>(begin: 0.0, end: 1.0), weight: 1 / 5),
-          TweenSequenceItem<double>(tween: ConstantTween<double>(1.0), weight: 3 / 5),
-        ]);
-      case ContainerTransitionType.fadeThrough:
-        return _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
-          TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 1 / 5),
-          TweenSequenceItem<double>(tween: Tween<double>(begin: 0.0, end: 1.0), weight: 4 / 5),
-        ]);
-    }
-  }
 
   final Color closedColor;
   final Color openColor;
@@ -431,10 +455,10 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   final ContainerTransitionType transitionType;
 
   final Animatable<List<BoxShadow>?> _shadowsTween;
-  final ShapeBorderTween _shapeTween;
-  final _FlippableTweenSequence<double> _closedOpacityTween;
-  final _FlippableTweenSequence<double> _openOpacityTween;
-  final _FlippableTweenSequence<Color?> _colorTween;
+  final _ShapeTween _shapeTween;
+  // Fades of an uncurved morph, by direction.
+  final _Fades _openFades;
+  final _Fades _closeFades;
   final Animatable<Color?> _scrimTween;
   final Animatable<double> _blurTween;
   final double peakTiltY;
@@ -479,9 +503,18 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   final Map<Animatable<double>, Animation<double>> _fadeAnimations =
       Map<Animatable<double>, Animation<double>>.identity();
 
-  // Non-null for a route whose fades and colour follow the card's size
-  // progress instead of the raw animation (see [_MorphPageRoute]).
-  final _SizeFades? _sizeFades;
+  // True for a route whose fades and colour follow the card's size progress
+  // instead of the raw animation (see [_MorphPageRoute]), as every route does
+  // while a gesture owns it.
+  final bool sizeDriven;
+  late final _Fades _sizeFades = _Fades.bySize(closedColor, openColor);
+
+  final Curve curve;
+  final Curve? reverseCurve;
+  final double peakCornerRadius;
+
+  final MorphSwipeBack _swipeBack;
+  MorphSwipeBack get swipeBack => _swipeBack;
 
   void _didMeasureSource(Size size) {}
 
@@ -489,6 +522,18 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   // raw animation value (no curve). Only the Reduce Motion path still reads the
   // closing fades; the size-driven fades replace them in the full morph.
   bool _followsGesture = false;
+
+  bool _isDisposed = false;
+
+  // Taken from the source each time it is measured, so the closed copy looks
+  // like the source and the page gets the source's text and icon defaults.
+  CapturedThemes? _themes;
+  // The wrapped closed copy, built once per capture.
+  Widget? _wrappedClosedChild;
+  MediaQueryData? _sourceMedia;
+  TextDirection? _sourceDirection;
+  TextStyle? _sourceTextStyle;
+  IconThemeData? _sourceIconTheme;
 
   // True while the page slides as a whole instead of morphing (see
   // [MorphSwipeBack.slide]).
@@ -502,8 +547,8 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
       _curvedForInterrupted = interrupted;
       _curvedAnimation = CurvedAnimation(
         parent: parent,
-        curve: Curves.fastOutSlowIn,
-        reverseCurve: interrupted ? null : Curves.fastOutSlowIn.flipped,
+        curve: curve,
+        reverseCurve: interrupted ? null : (reverseCurve ?? curve.flipped),
       );
     }
     return _curvedAnimation!;
@@ -516,7 +561,8 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
       _fadeAnimations.clear();
       _fadeParent = parent;
     }
-    return _fadeAnimations.putIfAbsent(tween, () => tween.animate(parent));
+    // A curve may overshoot; an Interval may not be read outside 0–1.
+    return _fadeAnimations.putIfAbsent(tween, () => tween.chain(const _ClampUnit()).animate(parent));
   }
 
   static Animatable<List<BoxShadow>?> _getShadowsTween(List<BoxShadow>? begin, List<BoxShadow>? end) {
@@ -531,7 +577,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   void _publishProgress() {
     final a = animation;
-    if (a != null) OpenContainer.activeProgress.value = _sliding.value ? 0.0 : a.value;
+    if (a != null && !_isDisposed) morphProgress.publish(this, _sliding.value ? 0.0 : a.value);
   }
 
   void _startSlide() {
@@ -551,6 +597,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     _reduceMotion = reduceMotionOf(hideableKey.currentContext!);
     _takeMeasurements();
 
+    _publishProgress();
     animation!.addListener(_publishProgress);
     animation!.addStatusListener((AnimationStatus status) {
       _lastAnimationStatus = _currentAnimationStatus;
@@ -576,7 +623,8 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   @override
   bool didPop(T? result) {
-    _reduceMotion = reduceMotionOf(subtreeContext!);
+    // A pop can come before the first build.
+    _reduceMotion = reduceMotionOf(subtreeContext ?? navigator!.context);
     // Re-measure both the navigator and the source rect: either may have moved
     // while the route was open (rotation, keyboard, list scroll). The source
     // rect is read through `morphTransformTo`, so a `MorphRecede` scale on the
@@ -587,14 +635,18 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
 
   @override
   void dispose() {
+    _isDisposed = true;
     animation?.removeListener(_publishProgress);
     _curvedAnimation?.dispose();
     _curvedAnimation = null;
-    OpenContainer.activeProgress.value = 0.0;
-    if (hideableKey.currentState?.isVisible == false) {
+    morphProgress.remove(this);
+    final _HideableState? source = hideableKey.currentState;
+    if (source != null && (!source.isVisible || !source.isInTree)) {
       // Route may be disposed without dismissing its animation if it's
       // removed by the navigator — restore the source widget's visibility.
-      SchedulerBinding.instance.addPostFrameCallback((Duration d) => _toggleHideable(hide: false));
+      SchedulerBinding.instance
+        ..addPostFrameCallback((Duration d) => _toggleHideable(hide: false))
+        ..ensureVisualUpdate();
     }
     super.dispose();
   }
@@ -613,9 +665,17 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     _rectTween.end = Offset.zero & navSize;
 
     void takeMeasurementsInSourceRoute([Duration? _]) {
-      if (!navigator.attached || hideableKey.currentContext == null) return;
-      _rectTween.begin = _getRect(hideableKey, navigator);
+      if (_isDisposed || !navigator.attached || hideableKey.currentContext == null) return;
+      final Rect rect = _getRect(hideableKey, navigator);
       _sourceSize = (hideableKey.currentContext!.findRenderObject()! as RenderBox).size;
+      // An unpainted source (a kept-alive list item) has no usable rect: keep
+      // the last good one.
+      if (rect.isFinite && !rect.isEmpty) {
+        _rectTween.begin = rect;
+      } else {
+        _rectTween.begin ??= Alignment.center.inscribe(_sourceSize!, _rectTween.end!);
+      }
+      _captureSource(hideableKey.currentContext!);
       _didMeasureSource(_sourceSize!);
       // Always re-establish the placeholder so the source widget is replaced
       // by a SizedBox while the route owns the visual. This is what makes
@@ -649,6 +709,43 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     return MatrixUtils.transformRect(morphTransformTo(render, ancestor), Offset.zero & render.size);
   }
 
+  // Reads without depending: this runs outside the source's build.
+  void _captureSource(BuildContext source) {
+    _themes = InheritedTheme.capture(from: source, to: navigator!.context);
+    _sourceMedia = source.getInheritedWidgetOfExactType<MediaQuery>()?.data;
+    _sourceDirection = source.getInheritedWidgetOfExactType<Directionality>()?.textDirection;
+    _sourceTextStyle = source.getInheritedWidgetOfExactType<DefaultTextStyle>()?.style;
+    _sourceIconTheme = source.getInheritedWidgetOfExactType<IconTheme>()?.data;
+    _wrappedClosedChild = null;
+  }
+
+  // The closed copy as the source would show it, out of the focus order.
+  Widget get _closedCopy => _wrappedClosedChild ??= _inSourceContext(_closedChild);
+
+  Widget _inSourceContext(Widget child) {
+    Widget result = _themes?.wrap(child) ?? child;
+    if (_sourceDirection != null) result = Directionality(textDirection: _sourceDirection!, child: result);
+    if (_sourceMedia != null) result = MediaQuery(data: _sourceMedia!, child: result);
+    return ExcludeFocus(child: result);
+  }
+
+  // [shape] with every corner at least `peakCornerRadius * sin(π·t)`.
+  ShapeBorder _roundMidFlight(ShapeBorder shape, double t) {
+    if (peakCornerRadius <= 0 || t <= 0 || t >= 1 || shape is! RoundedRectangleBorder) return shape;
+    final double floor = peakCornerRadius * math.sin(t * math.pi);
+    final BorderRadius radius = shape.borderRadius.resolve(_sourceDirection ?? TextDirection.ltr);
+    Radius raised(Radius r) => Radius.elliptical(math.max(r.x, floor), math.max(r.y, floor));
+    return RoundedRectangleBorder(
+      side: shape.side,
+      borderRadius: BorderRadius.only(
+        topLeft: raised(radius.topLeft),
+        topRight: raised(radius.topRight),
+        bottomLeft: raised(radius.bottomLeft),
+        bottomRight: raised(radius.bottomRight),
+      ),
+    );
+  }
+
   bool get _transitionWasInterrupted {
     var wasInProgress = false;
     var isInProgress = false;
@@ -677,7 +774,73 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   }
 
   void closeContainer({T? returnValue}) {
-    Navigator.of(subtreeContext!).pop(returnValue);
+    // False once popping, removed or disposed.
+    if (!isActive) return;
+    if (isCurrent) {
+      navigator!.pop(returnValue);
+    } else {
+      navigator!.removeRoute(this, returnValue);
+    }
+  }
+
+  bool get _slides => _hasBackEdge && swipeBack == MorphSwipeBack.slide;
+
+  @override
+  DelegatedTransitionBuilder? get delegatedTransition => _slides ? _buildParallax : null;
+
+  Widget _buildParallax(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    bool allowSnapshotting,
+    Widget? child,
+  ) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: _sliding,
+      child: child,
+      builder: (BuildContext context, bool sliding, Widget? child) => CupertinoPageTransition(
+        primaryRouteAnimation: kAlwaysCompleteAnimation,
+        secondaryRouteAnimation: sliding ? secondaryAnimation : kAlwaysDismissedAnimation,
+        linearTransition: true,
+        child: child!,
+      ),
+    );
+  }
+
+  @override
+  Widget buildTransitions(
+    BuildContext context,
+    Animation<double> animation,
+    Animation<double> secondaryAnimation,
+    Widget child,
+  ) {
+    return _MorphBackGestureDetector<T>(
+      route: this,
+      child: !_slides
+          ? child
+          : ValueListenableBuilder<bool>(
+              valueListenable: _sliding,
+              child: child,
+              builder: (BuildContext context, bool sliding, Widget? child) => CupertinoPageTransition(
+                primaryRouteAnimation: sliding ? animation : kAlwaysCompleteAnimation,
+                secondaryRouteAnimation: kAlwaysDismissedAnimation,
+                linearTransition: true,
+                child: child!,
+              ),
+            ),
+    );
+  }
+
+  AnimationController get _gestureController => controller!;
+
+  _MorphBackGestureController<T> _startPopGesture() {
+    _followsGesture = true;
+    if (_slides) {
+      _startSlide();
+    } else {
+      _takeMeasurements(delayForSourceRoute: true);
+    }
+    return _MorphBackGestureController<T>(route: this);
   }
 
   @override
@@ -685,150 +848,125 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     // Provide DefaultTextStyle + IconTheme that the stripped `Material` was
     // supplying. Without these, Text falls back to the framework's debug
     // style (red text, yellow double underline) — visible mid-morph.
-    final ThemeData theme = Theme.of(context);
-    final TextStyle textStyle = theme.textTheme.bodyMedium ?? const TextStyle();
-    return IconTheme.merge(
-      data: theme.iconTheme,
-      child: DefaultTextStyle(
-        style: textStyle,
-        child: Align(
-          alignment: Alignment.topLeft,
-          child: AnimatedBuilder(
-            animation: Listenable.merge(<Listenable>[animation, _sliding]),
-            builder: (BuildContext context, Widget? child) {
-              if (animation.isCompleted || _sliding.value) {
-                // Final layout — drop all the morphing scaffolding.
-                return SizedBox.expand(
-                  child: Container(
-                    clipBehavior: Clip.antiAlias,
-                    decoration: ShapeDecoration(color: openColor, shape: openShape, shadows: openShadows),
-                    child: _openChild,
+    return Semantics(
+      scopesRoute: true,
+      explicitChildNodes: true,
+      child: IconTheme.merge(
+        data: _sourceIconTheme ?? const IconThemeData(),
+        child: DefaultTextStyle(
+          style: _sourceTextStyle ?? DefaultTextStyle.of(context).style,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: AnimatedBuilder(
+              animation: Listenable.merge(<Listenable>[animation, _sliding]),
+              builder: (BuildContext context, Widget? child) {
+                if (animation.isCompleted || _sliding.value) {
+                  // Final layout — drop all the morphing scaffolding.
+                  return SizedBox.expand(
+                    child: Container(
+                      // A square full-screen card has nothing to clip.
+                      clipBehavior: _isSquare(openShape) ? Clip.none : Clip.antiAlias,
+                      decoration: ShapeDecoration(color: openColor, shape: openShape, shadows: openShadows),
+                      child: _openChild,
+                    ),
+                  );
+                }
+
+                final Animation<double> curvedAnimation = _curvedFor(animation);
+                // An interrupted close retraces the opening, so nothing jumps.
+                final bool closing =
+                    _followsGesture || (animation.status == AnimationStatus.reverse && !_transitionWasInterrupted);
+                final _Fades directed = closing ? _closeFades : _openFades;
+
+                if (_reduceMotion) {
+                  return _buildReducedMotion(curvedAnimation, animation, directed.still);
+                }
+
+                final bool bySize = sizeDriven || _followsGesture;
+                final _Fades fades = bySize ? _sizeFades : directed;
+                final Animation<double> fadeDriver = bySize ? curvedAnimation : animation;
+
+                // Only the rect may follow a curve that overshoots.
+                final double t = clampDouble(curvedAnimation.value, 0.0, 1.0);
+                final Rect rect = _rectTween.transform(curvedAnimation.value)!;
+                final double width = math.max(0.0, rect.width);
+                final double height = math.max(0.0, rect.height);
+                final ShapeBorder shape = _roundMidFlight(_shapeTween.transform(t)!, t);
+                final List<BoxShadow>? currentShadows = _shadowsTween.transform(t);
+
+                final Widget content = Container(
+                  clipBehavior: Clip.antiAlias,
+                  decoration: ShapeDecoration(
+                    color: fades.color.transform(clampDouble(fadeDriver.value, 0.0, 1.0)),
+                    shape: shape,
+                    shadows: currentShadows,
+                  ),
+                  child: Stack(
+                    fit: StackFit.passthrough,
+                    children: <Widget>[
+                      // Closed child fading out — laid out at its original size.
+                      FittedBox(
+                        fit: BoxFit.fitWidth,
+                        alignment: Alignment.topLeft,
+                        child: SizedBox(
+                          width: _rectTween.begin!.width,
+                          height: _rectTween.begin!.height,
+                          child: (hideableKey.currentState?.isInTree ?? false)
+                              ? null
+                              : IgnorePointer(
+                                  child: FadeTransition(opacity: _fadeFor(fades.tile, fadeDriver), child: _closedCopy),
+                                ),
+                        ),
+                      ),
+
+                      // Open child fading in — laid out at the destination size.
+                      FittedBox(
+                        fit: BoxFit.fitWidth,
+                        alignment: Alignment.topLeft,
+                        child: SizedBox(
+                          width: _rectTween.end!.width,
+                          height: _rectTween.end!.height,
+                          child: FadeTransition(opacity: _fadeFor(fades.page, fadeDriver), child: _openChild),
+                        ),
+                      ),
+                    ],
                   ),
                 );
-              }
 
-              final Animation<double> curvedAnimation = _curvedFor(animation);
-              TweenSequence<Color?>? colorTween;
-              TweenSequence<double>? closedOpacityTween, openOpacityTween;
-              switch (animation.status) {
-                case AnimationStatus.dismissed:
-                case AnimationStatus.forward:
-                  closedOpacityTween = _closedOpacityTween;
-                  openOpacityTween = _openOpacityTween;
-                  colorTween = _colorTween;
-                case AnimationStatus.reverse:
-                  if (_transitionWasInterrupted) {
-                    closedOpacityTween = _closedOpacityTween;
-                    openOpacityTween = _openOpacityTween;
-                    colorTween = _colorTween;
-                    break;
-                  }
-                  closedOpacityTween = _closedOpacityTween.flipped;
-                  openOpacityTween = _openOpacityTween.flipped;
-                  colorTween = _colorTween.flipped;
-                case AnimationStatus.completed:
-                  assert(false); // Unreachable.
-              }
-              if (_followsGesture) {
-                closedOpacityTween = _closedOpacityTween.flipped;
-                openOpacityTween = _openOpacityTween.flipped;
-                colorTween = _colorTween.flipped;
-              }
-              assert(colorTween != null);
-              assert(closedOpacityTween != null);
-              assert(openOpacityTween != null);
+                // 3D tilt — peaks at midpoint of the morph (sin(π·t) is 0 at
+                // both endpoints, 1 at 0.5). Applied symmetrically on open and
+                // close. Only constructed when peak rotation is non-zero so the
+                // default flat morph doesn't pay for an extra Transform layer.
+                final bool hasTilt = peakTiltY != 0.0 || peakTiltX != 0.0;
+                final double tiltT = hasTilt ? math.sin(t * math.pi) : 0.0;
 
-              if (_reduceMotion) {
-                return _buildReducedMotion(curvedAnimation, animation, closedOpacityTween!);
-              }
-
-              final _SizeFades? sizeFades = _sizeFades;
-              final Animation<double> fadeDriver = sizeFades == null ? animation : curvedAnimation;
-              if (sizeFades != null) {
-                colorTween = sizeFades.color;
-                closedOpacityTween = sizeFades.closedOpacity;
-                openOpacityTween = sizeFades.openOpacity;
-              }
-
-              final Rect rect = _rectTween.evaluate(curvedAnimation)!;
-              final ShapeBorder shape = _shapeTween.evaluate(curvedAnimation)!;
-              final List<BoxShadow>? currentShadows = _shadowsTween.evaluate(curvedAnimation);
-
-              final Widget content = Container(
-                clipBehavior: Clip.antiAlias,
-                decoration: ShapeDecoration(
-                  color: colorTween!.evaluate(fadeDriver),
-                  shape: shape,
-                  shadows: currentShadows,
-                ),
-                child: Stack(
-                  fit: StackFit.passthrough,
-                  children: <Widget>[
-                    // Closed child fading out — laid out at its original size.
-                    FittedBox(
-                      fit: BoxFit.fitWidth,
-                      alignment: Alignment.topLeft,
-                      child: SizedBox(
-                        width: _rectTween.begin!.width,
-                        height: _rectTween.begin!.height,
-                        child: (hideableKey.currentState?.isInTree ?? false)
-                            ? null
-                            : IgnorePointer(
-                                child: FadeTransition(
-                                  opacity: _fadeFor(closedOpacityTween!, fadeDriver),
-                                  child: _closedChild,
-                                ),
-                              ),
+                return SizedBox.expand(
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      _buildScrim(curvedAnimation),
+                      // Morph card.
+                      Align(
+                        alignment: Alignment.topLeft,
+                        child: Transform.translate(
+                          offset: Offset(rect.left, rect.top),
+                          child: hasTilt
+                              ? Transform(
+                                  alignment: Alignment.center,
+                                  transform: Matrix4.identity()
+                                    ..setEntry(3, 2, tiltPerspective)
+                                    ..rotateY(tiltT * peakTiltY)
+                                    ..rotateX(tiltT * peakTiltX),
+                                  child: SizedBox(width: width, height: height, child: content),
+                                )
+                              : SizedBox(width: width, height: height, child: content),
+                        ),
                       ),
-                    ),
-
-                    // Open child fading in — laid out at the destination size.
-                    FittedBox(
-                      fit: BoxFit.fitWidth,
-                      alignment: Alignment.topLeft,
-                      child: SizedBox(
-                        width: _rectTween.end!.width,
-                        height: _rectTween.end!.height,
-                        child: FadeTransition(opacity: _fadeFor(openOpacityTween!, fadeDriver), child: _openChild),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-
-              // 3D tilt — peaks at midpoint of the morph (sin(π·t) is 0 at
-              // both endpoints, 1 at 0.5). Applied symmetrically on open and
-              // close. Only constructed when peak rotation is non-zero so the
-              // default flat morph doesn't pay for an extra Transform layer.
-              final bool hasTilt = peakTiltY != 0.0 || peakTiltX != 0.0;
-              final double tiltT = hasTilt ? math.sin(curvedAnimation.value * math.pi) : 0.0;
-
-              return SizedBox.expand(
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    _buildScrim(curvedAnimation),
-                    // Morph card.
-                    Align(
-                      alignment: Alignment.topLeft,
-                      child: Transform.translate(
-                        offset: Offset(rect.left, rect.top),
-                        child: hasTilt
-                            ? Transform(
-                                alignment: Alignment.center,
-                                transform: Matrix4.identity()
-                                  ..setEntry(3, 2, tiltPerspective)
-                                  ..rotateY(tiltT * peakTiltY)
-                                  ..rotateX(tiltT * peakTiltX),
-                                child: SizedBox(width: rect.width, height: rect.height, child: content),
-                              )
-                            : SizedBox(width: rect.width, height: rect.height, child: content),
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            },
+                    ],
+                  ),
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -839,8 +977,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   // the underlying screen; the ColoredBox child paints the scrim on top of the
   // blur.
   Widget _buildScrim(Animation<double> curvedAnimation) {
-    final Color scrim = _scrimTween.evaluate(curvedAnimation) ?? Colors.transparent;
-    final double blurSigma = _blurTween.evaluate(curvedAnimation);
+    final double t = clampDouble(curvedAnimation.value, 0.0, 1.0);
+    final Color scrim = _scrimTween.transform(t)!;
+    final double blurSigma = _blurTween.transform(t);
     // BackdropFilter has a real cost; only insert it once the blur is actually
     // visible (skip it at the very start/end of the animation when sigma
     // rounds to ~0).
@@ -889,7 +1028,7 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
                           shape: _shapeTween.begin!,
                           shadows: _shadowsTween.transform(0),
                         ),
-                        child: _closedChild,
+                        child: _closedCopy,
                       ),
                     ),
                   ),
@@ -909,6 +1048,9 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
     );
   }
 
+  static bool _isSquare(ShapeBorder shape) =>
+      shape is RoundedRectangleBorder && shape.borderRadius == BorderRadius.zero && shape.side == BorderSide.none;
+
   @override
   bool get maintainState => true;
 
@@ -925,45 +1067,107 @@ class _OpenContainerRoute<T> extends ModalRoute<T> {
   String? get barrierLabel => null;
 }
 
-class _SizeFades {
-  _SizeFades({required Color closedColor, required Color openColor})
-    : color = _FlippableTweenSequence<Color?>(<TweenSequenceItem<Color?>>[
-        TweenSequenceItem<Color?>(
-          tween: ColorTween(begin: closedColor, end: openColor),
-          weight: 0.15,
-        ),
-        TweenSequenceItem<Color?>(tween: ConstantTween<Color?>(openColor), weight: 0.85),
-      ]);
+class _ClampUnit extends Animatable<double> {
+  const _ClampUnit();
 
-  final _FlippableTweenSequence<Color?> color;
-
-  final _FlippableTweenSequence<double> closedOpacity = _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
-    TweenSequenceItem<double>(tween: Tween<double>(begin: 1.0, end: 0.0), weight: 0.15),
-    TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 0.85),
-  ]);
-
-  final _FlippableTweenSequence<double> openOpacity = _FlippableTweenSequence<double>(<TweenSequenceItem<double>>[
-    TweenSequenceItem<double>(tween: ConstantTween<double>(0.0), weight: 0.05),
-    TweenSequenceItem<double>(tween: Tween<double>(begin: 0.0, end: 1.0), weight: 0.25),
-    TweenSequenceItem<double>(tween: ConstantTween<double>(1.0), weight: 0.70),
-  ]);
+  @override
+  double transform(double t) => clampDouble(t, 0.0, 1.0);
 }
 
-class _FlippableTweenSequence<T> extends TweenSequence<T> {
-  _FlippableTweenSequence(this._items) : super(_items);
+// What fades when. Every sequence is a function of the animation value; the
+// closing ones are written over closing progress p = 1 - t.
+class _Fades {
+  _Fades._({required this.tile, required this.page, required this.color, Animatable<double>? still})
+    : still = still ?? ConstantTween<double>(1.0);
 
-  final List<TweenSequenceItem<T>> _items;
-  _FlippableTweenSequence<T>? _flipped;
-
-  _FlippableTweenSequence<T>? get flipped {
-    if (_flipped == null) {
-      final newItems = <TweenSequenceItem<T>>[];
-      for (var i = 0; i < _items.length; i++) {
-        newItems.add(TweenSequenceItem<T>(tween: _items[i].tween, weight: _items[_items.length - 1 - i].weight));
-      }
-      _flipped = _FlippableTweenSequence<T>(newItems);
+  factory _Fades.opening(ContainerTransitionType type, Color closed, Color middle, Color open) {
+    switch (type) {
+      case ContainerTransitionType.fade:
+        return _Fades._(
+          tile: _fadeOut(0.0, 0.2),
+          page: _ramp(0.15, 0.4),
+          color: ColorTween(begin: closed, end: open).chain(_ramp(0.2, 0.4)),
+        );
+      case ContainerTransitionType.fadeThrough:
+        return _Fades._(
+          tile: _fadeOut(0.0, 0.2),
+          page: _ramp(0.2, 0.5),
+          color: _through(closed, middle, open, 0.0, 0.35, 0.6),
+          still: _fadeOut(0.0, 0.2),
+        );
     }
-    return _flipped;
+  }
+
+  factory _Fades.closing(ContainerTransitionType type, Color closed, Color middle, Color open) {
+    final Animatable<double> p = Tween<double>(begin: 1.0, end: 0.0);
+    switch (type) {
+      case ContainerTransitionType.fade:
+        return _Fades._(
+          tile: _ramp(0.3, 0.5).chain(p),
+          page: _fadeOut(0.1, 0.35).chain(p),
+          color: ColorTween(begin: open, end: closed).chain(_ramp(0.15, 0.45)).chain(p),
+        );
+      case ContainerTransitionType.fadeThrough:
+        return _Fades._(
+          tile: _ramp(0.25, 0.55).chain(p),
+          page: _fadeOut(0.0, 0.3).chain(p),
+          color: _through(open, middle, closed, 0.1, 0.3, 0.5).chain(p),
+          still: _fadeOut(0.0, 0.8),
+        );
+    }
+  }
+
+  // Over the card's size, the same both ways. The tile is gone before the page
+  // appears, so nothing is ever printed twice.
+  factory _Fades.bySize(Color closed, Color open) => _Fades._(
+    tile: _fadeOut(0.0, 0.12),
+    page: _ramp(0.12, 0.32),
+    color: ColorTween(begin: closed, end: open).chain(_ramp(0.0, 0.15)),
+  );
+
+  // Opacity of the tile content and of the page, and the card's colour.
+  final Animatable<double> tile;
+  final Animatable<double> page;
+  final Animatable<Color?> color;
+
+  // Opacity of the static tile under Reduce Motion.
+  final Animatable<double> still;
+
+  // 0 up to [from], 1 from [to].
+  static Animatable<double> _ramp(double from, double to) => CurveTween(curve: Interval(from, to));
+
+  static Animatable<double> _fadeOut(double from, double to) =>
+      Tween<double>(begin: 1.0, end: 0.0).chain(_ramp(from, to));
+
+  // [a] to [b] over [start]–[turn], then to [c] by [end].
+  static Animatable<Color?> _through(Color a, Color b, Color c, double start, double turn, double end) =>
+      TweenSequence<Color?>(<TweenSequenceItem<Color?>>[
+        if (start > 0) TweenSequenceItem<Color?>(tween: ConstantTween<Color?>(a), weight: start),
+        TweenSequenceItem<Color?>(
+          tween: ColorTween(begin: a, end: b),
+          weight: turn - start,
+        ),
+        TweenSequenceItem<Color?>(
+          tween: ColorTween(begin: b, end: c),
+          weight: end - turn,
+        ),
+        TweenSequenceItem<Color?>(tween: ConstantTween<Color?>(c), weight: 1 - end),
+      ]);
+}
+
+class _ShapeTween extends Tween<ShapeBorder?> {
+  _ShapeTween({super.begin, super.end});
+
+  @override
+  ShapeBorder? lerp(double t) => ShapeBorder.lerp(_outlined(begin, end), _outlined(end, begin), t);
+
+  // ShapeBorder lerps a missing side as black. Give it the other end's side,
+  // invisible, so a light outline fades instead of darkening.
+  static ShapeBorder? _outlined(ShapeBorder? shape, ShapeBorder? other) {
+    if (shape is! OutlinedBorder || other is! OutlinedBorder) return shape;
+    final BorderSide side = other.side;
+    if (shape.side.style != BorderStyle.none || side.style == BorderStyle.none) return shape;
+    return shape.copyWith(side: side.copyWith(color: side.color.withValues(alpha: 0), width: 0));
   }
 }
 
