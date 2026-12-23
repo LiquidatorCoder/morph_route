@@ -7,7 +7,7 @@
 // Use [OpenContainer] directly when you need finer control (e.g. opening
 // programmatically via a controller, or skipping press feedback).
 
-import 'package:flutter/material.dart';
+import 'package:flutter/widgets.dart';
 
 import 'open_container.dart';
 import 'reduce_motion.dart';
@@ -24,6 +24,10 @@ import 'reduce_motion.dart';
 /// "Remove animations": `MediaQuery.disableAnimations`), the press scale
 /// is disabled (the tint overlay stays) and [OpenContainer]'s cross-fade
 /// replaces the morph.
+///
+/// The tile can be focused and activated from a keyboard (Enter or Space). With
+/// keyboard focus or a mouse over it, [pressedOverlayColor] shows at half
+/// strength.
 ///
 /// ### Example
 ///
@@ -48,6 +52,7 @@ import 'reduce_motion.dart';
 /// ```
 @optionalTypeArgs
 class MorphTile<T extends Object?> extends StatefulWidget {
+  /// Creates a tile that opens [openBuilder] when tapped.
   const MorphTile({
     super.key,
     required this.closedBuilder,
@@ -78,6 +83,10 @@ class MorphTile<T extends Object?> extends StatefulWidget {
     this.pressedOverlayColor,
     this.pressedAnimDuration = const Duration(milliseconds: 120),
     this.onTap,
+    this.curve = Curves.fastOutSlowIn,
+    this.reverseCurve,
+    this.peakCornerRadius = 0.0,
+    this.swipeBack = MorphSwipeBack.morph,
   });
 
   /// Builds the closed-state content. Sizing is the consumer's responsibility
@@ -89,26 +98,78 @@ class MorphTile<T extends Object?> extends StatefulWidget {
   final OpenContainerBuilder<T> openBuilder;
 
   // --- OpenContainer pass-through ---
+
+  /// See [OpenContainer.closedColor].
   final Color closedColor;
+
+  /// See [OpenContainer.openColor].
   final Color openColor;
+
+  /// See [OpenContainer.middleColor].
   final Color? middleColor;
+
+  /// See [OpenContainer.closedShape].
   final ShapeBorder closedShape;
+
+  /// See [OpenContainer.openShape].
   final ShapeBorder openShape;
+
+  /// See [OpenContainer.closedShadows].
   final List<BoxShadow>? closedShadows;
+
+  /// See [OpenContainer.openShadows].
   final List<BoxShadow>? openShadows;
+
+  /// See [OpenContainer.scrimColor].
   final Color scrimColor;
+
+  /// See [OpenContainer.closedBlurSigma].
   final double closedBlurSigma;
+
+  /// See [OpenContainer.openBlurSigma].
   final double openBlurSigma;
+
+  /// See [OpenContainer.peakTiltY].
   final double peakTiltY;
+
+  /// See [OpenContainer.peakTiltX].
   final double peakTiltX;
+
+  /// See [OpenContainer.tiltPerspective].
   final double tiltPerspective;
+
+  /// See [OpenContainer.transitionDuration].
   final Duration transitionDuration;
+
+  /// See [OpenContainer.reverseTransitionDuration].
   final Duration? reverseTransitionDuration;
+
+  /// See [OpenContainer.transitionType].
   final ContainerTransitionType transitionType;
+
+  /// See [OpenContainer.useRootNavigator]. Defaults to true here.
   final bool useRootNavigator;
+
+  /// See [OpenContainer.routeSettings].
   final RouteSettings? routeSettings;
+
+  /// See [OpenContainer.onClosed].
   final ClosedCallback<T?>? onClosed;
+
+  /// See [OpenContainer.clipBehavior].
   final Clip clipBehavior;
+
+  /// See [OpenContainer.curve].
+  final Curve curve;
+
+  /// See [OpenContainer.reverseCurve].
+  final Curve? reverseCurve;
+
+  /// See [OpenContainer.peakCornerRadius].
+  final double peakCornerRadius;
+
+  /// See [OpenContainer.swipeBack].
+  final MorphSwipeBack swipeBack;
 
   // --- Press feedback ---
 
@@ -117,9 +178,10 @@ class MorphTile<T extends Object?> extends StatefulWidget {
   /// "pressed" without being distracting.
   final double pressedScale;
 
-  /// Color overlaid on the closed content while pressed. `null` disables the
-  /// overlay. Useful for a "pressed tint" — e.g. a light gray over a white
-  /// surface. Animates between transparent and this color.
+  /// Tint painted while pressed, between [closedColor] and the content, and at
+  /// half strength under keyboard focus or a mouse. `null` disables it. Useful
+  /// for a "pressed tint" — e.g. a light gray over a white surface. Animates
+  /// between transparent and this color.
   final Color? pressedOverlayColor;
 
   /// Duration for both scale and overlay animations on press. 100–160ms is
@@ -136,12 +198,33 @@ class MorphTile<T extends Object?> extends StatefulWidget {
 }
 
 class _MorphTileState<T extends Object?> extends State<MorphTile<T>> {
+  final GlobalKey<OpenContainerState<T>> _containerKey = GlobalKey<OpenContainerState<T>>();
   bool _down = false;
+  bool _focused = false;
+  bool _hovered = false;
+
+  void _open(VoidCallback openContainer) {
+    // The container ignores the call, so there is nothing to announce.
+    if (_containerKey.currentState?.isOpen ?? false) return;
+    widget.onTap?.call();
+    openContainer();
+  }
+
+  Color _overlayColor(Color pressed) {
+    if (_down) return pressed;
+    // Fade by alpha only: lerping to transparent black would pass through grey.
+    return pressed.withValues(alpha: _focused || _hovered ? pressed.a / 2 : 0);
+  }
 
   @override
   Widget build(BuildContext context) {
     Widget tile = OpenContainer<T>(
+      key: _containerKey,
       tappable: false, // we handle tap to drive press state
+      curve: widget.curve,
+      reverseCurve: widget.reverseCurve,
+      peakCornerRadius: widget.peakCornerRadius,
+      swipeBack: widget.swipeBack,
       closedColor: widget.closedColor,
       openColor: widget.openColor,
       middleColor: widget.middleColor,
@@ -171,8 +254,7 @@ class _MorphTileState<T extends Object?> extends State<MorphTile<T>> {
           closed = AnimatedContainer(
             duration: widget.pressedAnimDuration,
             curve: Curves.easeOutCubic,
-            // Fade by alpha only: lerping to `Colors.transparent` (black) would pass through grey.
-            color: _down ? widget.pressedOverlayColor : widget.pressedOverlayColor!.withValues(alpha: 0),
+            color: _overlayColor(widget.pressedOverlayColor!),
             child: closed,
           );
         }
@@ -184,15 +266,29 @@ class _MorphTileState<T extends Object?> extends State<MorphTile<T>> {
             onTapDown: (_) => setState(() => _down = true),
             onTapCancel: () => setState(() => _down = false),
             onTapUp: (_) => setState(() => _down = false),
-            onTap: () {
-              widget.onTap?.call();
-              openContainer();
-            },
+            onTap: () => _open(openContainer),
             child: closed,
           ),
         );
       },
       openBuilder: widget.openBuilder,
+    );
+
+    // Outside the container, so the closed copy in the route is not a second
+    // focus target and focus stays here while the route is open.
+    tile = FocusableActionDetector(
+      mouseCursor: SystemMouseCursors.click,
+      onShowFocusHighlight: (value) => setState(() => _focused = value),
+      onShowHoverHighlight: (value) => setState(() => _hovered = value),
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            _open(() => _containerKey.currentState?.openContainer());
+            return null;
+          },
+        ),
+      },
+      child: tile,
     );
 
     // Scale-on-press wraps the whole container (background, shape, shadow, content) so the card scales as one, and

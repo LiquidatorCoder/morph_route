@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:morph_route/morph_route.dart';
 
@@ -618,8 +618,8 @@ void main() {
   });
 
   group('fades follow the card size', () {
-    double pageOpacityAt(double c) => c <= 0.05 ? 0 : (c >= 0.30 ? 1 : (c - 0.05) / 0.25);
-    double closedOpacityAt(double c) => c >= 0.15 ? 0 : 1 - c / 0.15;
+    double pageOpacityAt(double c) => c <= 0.12 ? 0 : (c >= 0.32 ? 1 : (c - 0.12) / 0.2);
+    double closedOpacityAt(double c) => c >= 0.12 ? 0 : 1 - c / 0.12;
 
     double? opacityAbove(WidgetTester tester, Key key) {
       final fades = find.ancestor(of: find.byKey(key), matching: find.byType(FadeTransition));
@@ -653,7 +653,7 @@ void main() {
           .isNotEmpty;
       final closed = copyInCard ? opacityAbove(tester, _sourceKey) : null;
       if (closed != null) expect(closed, closeTo(closedOpacityAt(c), 0.03), reason: 'closed copy opacity at c=$c');
-      if (c >= 0.15) expect(closed ?? 0, 0.0, reason: 'closed copy is gone at c=$c');
+      if (c >= 0.12) expect(closed ?? 0, 0.0, reason: 'closed copy is gone at c=$c');
       final radius = radiusOf(tester);
       if (radius != null && c < 0.15) expect(radius, lessThanOrEqualTo(_sourceSize.width / 2 * (1 + c)));
     }

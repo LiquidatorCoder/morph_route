@@ -4,11 +4,13 @@ publish_to: 'none'
 version: 0.0.1+1
 
 environment:
-  sdk: ^3.11.1
+  sdk: ^3.13.0
 
 dependencies:
   flutter:
     sdk: flutter
+  go_router: ^18.0.0
+  material_ui: ^1.0.0
   morph_route:
     path: ../
 

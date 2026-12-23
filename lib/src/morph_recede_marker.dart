@@ -12,6 +12,7 @@ import 'package:flutter/widgets.dart';
 
 /// Marks one side of a `MorphRecede` transform pair.
 class MorphRecedeMarker extends SingleChildRenderObjectWidget {
+  /// Creates one side of the pair.
   const MorphRecedeMarker({super.key, required this.isInner, super.child});
 
   /// True for the marker inside the transforms, false for the one outside.
@@ -26,15 +27,18 @@ class MorphRecedeMarker extends SingleChildRenderObjectWidget {
   }
 }
 
+/// Render object of a [MorphRecedeMarker].
 class RenderMorphRecedeMarker extends RenderProxyBox {
+  /// Creates one side of the pair.
   RenderMorphRecedeMarker({required this.isInner});
 
+  /// See [MorphRecedeMarker.isInner].
   bool isInner;
 }
 
 /// The transform from [source] to [ancestor], like `source.getTransformTo(ancestor)`
 /// but skipping the transforms of every `MorphRecede` between them.
-Matrix4 morphTransformTo(RenderBox source, RenderBox ancestor) {
+Matrix4 morphTransformTo(RenderObject source, RenderBox ancestor) {
   var transform = Matrix4.identity();
   RenderObject current = source;
   while (true) {

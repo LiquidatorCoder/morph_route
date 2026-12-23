@@ -8,11 +8,11 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:morph_route/morph_route.dart';
 import 'package:morph_route_example/main.dart' as app;
 
@@ -81,6 +81,8 @@ void main() {
   testWidgets('swap returns a value to onClosed', (tester) async {
     await launch(tester);
     await openTile(tester, 'swap');
+    await tester.ensureVisible(find.byKey(const ValueKey('swap-confirm')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('swap-confirm')));
     await tester.pumpAndSettle();
     expect(find.text('Swap confirmed'), findsOneWidget);
@@ -97,6 +99,8 @@ void main() {
   testWidgets('a page pushed on top of a morph route pops back to it', (tester) async {
     await launch(tester);
     await openTile(tester, 'borrow');
+    await tester.ensureVisible(find.byKey(const ValueKey('borrow-details')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('borrow-details')));
     await tester.pumpAndSettle();
     const pushedBody = 'A regular page on top of the morph.';
@@ -140,6 +144,9 @@ void main() {
 
   testWidgets('tapping where the tile was mid-close does not reopen', (tester) async {
     await launch(tester);
+    // Read after scrolling: opening the tile scrolls it into view.
+    await tester.ensureVisible(_tile('send'));
+    await tester.pumpAndSettle();
     final center = tester.getCenter(_tile('send'));
     await openTile(tester, 'send');
     await tester.tap(_close);
@@ -173,19 +180,111 @@ void main() {
       }
     }
 
+    // Slowed so one long frame on a slow machine cannot skip the end.
+    addTearDown(() => timeDilation = 1.0);
+    timeDilation = 8;
     SchedulerBinding.instance.addPostFrameCallback(sample);
     await tester.tap(_close);
     await tester.pumpAndSettle();
     sampling = false;
+    timeDilation = 1.0;
     final landed = tester.getRect(find.byIcon(Icons.north_east));
     debugPrint('ROTATE lastInFlight=$lastInFlight landed=$landed');
     expect(lastInFlight, isNotNull);
     expect((lastInFlight!.center - landed.center).distance, lessThan(4.0));
 
     // Landscape layout: the whole first row is on screen, labels included.
+    await tester.ensureVisible(_tile('send'));
+    await tester.pumpAndSettle();
     for (final id in _tiles) {
       expect(_tile(id).hitTestable(), findsOneWidget, reason: 'tile-$id visible in landscape');
     }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('edge swipe closes Send', (tester) async {
+    await launch(tester);
+    await openTile(tester, 'send');
+    final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+    await tester.timedDragFrom(
+      Offset(5, size.height / 2),
+      Offset(size.width * 0.8, 0),
+      const Duration(milliseconds: 300),
+    );
+    await tester.pumpAndSettle();
+    expect(_close, findsNothing);
+    expect(OpenContainer.activeProgress.value, 0.0);
+    expect(_tile('send').hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  }, skip: defaultTargetPlatform != TargetPlatform.iOS);
+
+  testWidgets('a recipient morphs open and closed inside Send', (tester) async {
+    await launch(tester);
+    await openTile(tester, 'send');
+    final recipient = find.byKey(const ValueKey('recipient-mara'));
+    await tester.ensureVisible(recipient);
+    await tester.pumpAndSettle();
+    final rest = tester.getRect(recipient);
+
+    // Send stays open underneath, so the progress must never dip.
+    var lowest = 1.0;
+    void track() {
+      final value = OpenContainer.activeProgress.value;
+      if (value < lowest) lowest = value;
+    }
+
+    OpenContainer.activeProgress.addListener(track);
+    await tester.tap(recipient);
+    await tester.pumpAndSettle();
+    expect(find.text('You send'), findsOneWidget);
+    await tester.tap(_close);
+    await tester.pumpAndSettle();
+    OpenContainer.activeProgress.removeListener(track);
+
+    expect(lowest, 1.0);
+    expect(find.text('You send'), findsNothing);
+    expect(tester.getRect(recipient), rest);
+    await closeRoute(tester);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('an activity row opens and closes through go_router', (tester) async {
+    await launch(tester);
+    final row = find.byKey(const ValueKey('activity-coffee'));
+    await tester.ensureVisible(row);
+    await tester.pumpAndSettle();
+    final rest = tester.getRect(row);
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+    expect(find.text('Card ending 4021'), findsOneWidget);
+    expect(OpenContainer.activeProgress.value, 1.0);
+    await closeRoute(tester);
+    expect(find.text('Card ending 4021'), findsNothing);
+    expect(tester.getRect(row), rest);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the tuning panel changes a value on the tiles', (tester) async {
+    await launch(tester);
+    double blur() => tester.widget<MorphTile<Object?>>(_tile('send')).openBlurSigma;
+    expect(blur(), 14);
+    await tester.tap(find.byTooltip('Tuning'));
+    await tester.pumpAndSettle();
+    final slider = find.byKey(const ValueKey('tune-blur'));
+    await tester.ensureVisible(slider);
+    await tester.pumpAndSettle();
+    await tester.drag(slider, const Offset(80, 0));
+    await tester.pumpAndSettle();
+    expect(blur(), isNot(14));
+    // The panel does not cover the tiles.
+    await openTile(tester, 'send');
+    await closeRoute(tester);
+    await tester.tap(find.byTooltip('Reset values'));
+    await tester.pumpAndSettle();
+    expect(blur(), 14);
+    await tester.tap(find.byTooltip('Hide tuning'));
+    await tester.pumpAndSettle();
+    expect(slider, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

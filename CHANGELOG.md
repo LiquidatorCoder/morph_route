@@ -1,5 +1,63 @@
 # Changelog
 
+## 0.4.0
+
+Every morph can now be closed with a gesture, morphs can be nested, and a long list of edge cases is fixed.
+
+### New
+
+- **Swipe back on every morph.** `OpenContainer` and `MorphTile` now close with the iOS and macOS edge swipe, like
+  `MorphPage` already did. Choose what it does with the new `swipeBack`: `MorphSwipeBack.morph` (the default), `.slide`,
+  or the new `.none` to turn it off.
+- **Android predictive back** previews the closing morph on `OpenContainer`, `MorphTile` and `MorphPage`.
+- Letting go of a swipe now hands the finger's speed to a spring, instead of always playing the same 350 ms curve.
+- **Nested morphs.** Several morph routes can be open at once. `OpenContainer.activeProgress` is the highest progress of
+  the open routes, and each `MorphRecede` follows only the routes opened after it was built.
+- `curve` and `reverseCurve` on `OpenContainer`, `MorphTile` and `MorphPage`.
+- `peakCornerRadius` on the same three widgets keeps the card rounded in the middle of the morph. On `MorphRecede` it
+  rounds the corners of the screen as it steps back.
+- `MorphTile` can be focused and opened from a keyboard, shows a click cursor, and tints on hover and keyboard focus.
+- `OpenContainerState.isOpen` tells whether the container's route is still on screen, including while it closes.
+- Screen readers now treat an opened morph as a new screen, and a tappable `OpenContainer` as a button.
+
+### Changed
+
+- Needs Flutter 3.47 and Dart 3.13. Flutter has deprecated `package:flutter/material.dart` and `cupertino.dart`, so the
+  package now uses `material_ui` and `cupertino_ui`. It works in apps on either the old or the new libraries.
+- The edge swipe is on by default. If a screen has its own horizontal gesture at the left edge, pass
+  `swipeBack: MorphSwipeBack.none`.
+- `middleColor` defaults to `openColor` instead of the theme's canvas colour.
+- Cleaner cross-fades. The tile's content is gone before the page is readable, so the two no longer show through each
+  other, and closing a `fadeThrough` morph no longer passes through a long blank frame.
+- An opened page without its own `Material` takes its default text and icon style from where the tile sits.
+
+### Fixed
+
+- Calling the `close` action while another screen covers the container closed that other screen. It now closes the
+  container itself, and calling it again after the container has closed does nothing.
+- Opening the same container twice in a row crashed with a duplicate `GlobalKey`.
+- Closing a morph opened from inside another morph reset `activeProgress` to 0 while the first was still open.
+- A tile inside a local `Theme`, `DefaultTextStyle`, `IconTheme` or `MediaQuery` changed its look the moment it was tapped.
+- A tile could stay blank if its route was removed while still opening.
+- "setState() called when widget tree was locked" with a `MorphRecede` above the navigator.
+- Closing a morph before its first frame crashed.
+- The border of a tile turned dark grey during the morph when only one end had a border.
+- A tile with a border jumped by a pixel or two as the morph started and landed.
+- A coloured `scrimColor` passed through grey as it faded in.
+- Closing onto a list item that is kept alive but not painted no longer aims at an empty rectangle.
+- `MorphPage` no longer grows out of a `MorphSource` in a hidden tab, scrolled off screen, or already in use by another
+  open page. It uses the platform transition instead.
+- `MorphRecede` no longer shrinks a tab because a morph is open in another tab.
+- Closing a page that shows a bottom sheet closes the page too, and keeps the return value.
+- In apps on `material_ui`, a tile with an `InkWell` or `ListTile` no longer throws "No Material widget found" during the
+  morph.
+
+### Other
+
+- A fully open, square-cornered page is no longer clipped every frame.
+- Example rebuilt as a small wallet: nested morphs, go_router pages, a live tuning panel, dark mode.
+- CI runs with read-only permissions and pinned actions.
+
 ## 0.3.0
 
 - New `MorphPage.swipeBack`. `MorphSwipeBack.morph` (the default) is unchanged.

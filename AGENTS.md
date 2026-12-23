@@ -5,16 +5,17 @@ assumed: if a rule below is not backed by a file in this repo, it does not belon
 
 ## What this repo is
 
-A **published Dart/Flutter package** (`morph_route`, version `0.3.0` in `pubspec.yaml`),
+A **published Dart/Flutter package** (`morph_route`, version `0.4.0` in `pubspec.yaml`),
 plus a demo app under `example/`.
 
 - Library source: `lib/morph_route.dart` (the public export barrel) and `lib/src/*.dart`
-  (`open_container.dart` and its part `morph_page.dart`, `morph_recede.dart`, `morph_tile.dart`).
+  (`open_container.dart` and its parts `morph_page.dart` and `morph_back.dart`,
+  `morph_recede.dart`, `morph_tile.dart`, `morph_progress.dart`).
 - Demo app: `example/` — its own pubspec (`publish_to: 'none'`), depends on the package
   by `path: ../`. Has `android/` and `ios/` directories; no macOS/web/linux/windows.
 - Lints: `analysis_options.yaml` includes `package:flutter_lints/flutter.yaml`; the
   `linter.rules` block is empty (no project-specific overrides yet).
-- SDK constraints (`pubspec.yaml`): Dart `^3.11.1`, Flutter `>=3.0.0`.
+- SDK constraints (`pubspec.yaml`): Dart `^3.13.0`, Flutter `>=3.47.0`.
 
 **The package is published to pub.dev.** `lib/`'s public surface and `pubspec.yaml`'s
 version/metadata are therefore a release path, not ordinary source — see

@@ -1,11 +1,5 @@
 part of 'open_container.dart';
 
-const double _kBackGestureWidth = 20.0;
-const double _kMinFlingVelocity = 1.0;
-const Duration _kDroppedSwipeDuration = Duration(milliseconds: 350);
-
-bool get _hasBackEdge => defaultTargetPlatform == TargetPlatform.iOS || defaultTargetPlatform == TargetPlatform.macOS;
-
 /// Marks the widget that a [MorphPage] with the same [tag] grows out of.
 ///
 /// At rest it paints only its [child]: no container, clip, colour or shadow.
@@ -55,13 +49,22 @@ class _MorphSourceState extends State<MorphSource> {
 
   static _MorphSourceState? find(Object tag, BuildContext navigatorContext) {
     for (final _MorphSourceState source in _mounted.reversed) {
-      if (source.widget.tag != tag || !source._isLaidOutBelow(navigatorContext)) continue;
+      if (source.widget.tag != tag || source._isOwned || !source._isShownBelow(navigatorContext)) continue;
       return source;
     }
     return null;
   }
 
-  bool _isLaidOutBelow(BuildContext navigatorContext) {
+  // A live route has the source hidden or replaced; sharing it would duplicate
+  // its GlobalKeys.
+  bool get _isOwned {
+    final _HideableState? hideable = _hideableKey.currentState;
+    return hideable != null && (!hideable.isVisible || !hideable.isInTree);
+  }
+
+  // Laid out under the navigator, not in a hidden IndexedStack or Visibility
+  // branch, and at least partly visible.
+  bool _isShownBelow(BuildContext navigatorContext) {
     final RenderObject? render = context.findRenderObject();
     if (render is! RenderBox || !render.attached || !render.hasSize) return false;
     var isBelow = false;
@@ -69,7 +72,21 @@ class _MorphSourceState extends State<MorphSource> {
       isBelow = identical(ancestor, navigatorContext);
       return !isBelow;
     });
-    return isBelow;
+    if (!isBelow || !Visibility.of(context)) return false;
+    final RenderObject? navigator = navigatorContext.findRenderObject();
+    if (navigator is! RenderBox || !navigator.hasSize) return true;
+    Rect visible = MatrixUtils.transformRect(morphTransformTo(render, navigator), Offset.zero & render.size);
+    if (!visible.isFinite) return false;
+    visible = visible.intersect(Offset.zero & navigator.size);
+    // Scrolled out of an inner viewport it can still be laid out on screen.
+    for (RenderObject child = render; child != navigator && child.parent != null; child = child.parent!) {
+      final RenderObject parent = child.parent!;
+      final Rect? clip = parent.describeApproximatePaintClip(child);
+      if (clip != null) {
+        visible = visible.intersect(MatrixUtils.transformRect(morphTransformTo(parent, navigator), clip));
+      }
+    }
+    return !visible.isEmpty;
   }
 
   @override
@@ -93,28 +110,36 @@ class _MorphSourceState extends State<MorphSource> {
   }
 }
 
-/// What the iOS and macOS edge swipe does on a [MorphPage].
+/// What the back gesture does on a morph route: the iOS and macOS edge swipe,
+/// or Android predictive back.
 enum MorphSwipeBack {
-  /// The card shrinks towards its [MorphSource] under the finger.
+  /// The card shrinks towards its source under the finger. Android predictive
+  /// back shrinks it part of the way as a preview.
   morph,
 
   /// The whole page slides away under the finger like the native back swipe,
   /// with the screen below moving in behind it. A button or programmatic pop
-  /// still plays the closing morph.
+  /// still plays the closing morph. On Android this acts as [morph].
   slide,
+
+  /// No interactive back: no edge swipe, and Android back pops without a
+  /// preview.
+  none,
 }
 
 /// A [Page] that opens its [child] as a morph out of the [MorphSource] with
 /// the same [tag], for use with `Navigator.pages` or go_router.
 ///
-/// When no matching source is on screen (a deep link, state restoration), the
-/// page opens with the platform's normal transition instead. On iOS and macOS
-/// an edge swipe drives the morph under the finger, or slides the page away
-/// with [MorphSwipeBack.slide].
+/// When no matching source is on screen (a deep link, state restoration, a
+/// hidden tab), the page opens with the platform's normal transition instead.
+/// On iOS and macOS an edge swipe drives the morph under the finger, or slides
+/// the page away with [MorphSwipeBack.slide]; on Android predictive back
+/// previews the close.
 ///
 /// The `open*`, duration, scrim, blur and tilt values behave like the
 /// same-named [OpenContainer] values. The fades and the colour follow the
-/// card's size, so opening, closing and dragging look the same at the same size.
+/// card's size, so opening, closing and dragging look the same at the same
+/// size, and the source's content is gone before the page fades in.
 class MorphPage<T> extends Page<T> {
   /// Creates a page that morphs out of the [MorphSource] with the same [tag].
   const MorphPage({
@@ -124,17 +149,20 @@ class MorphPage<T> extends Page<T> {
     super.restorationId,
     required this.tag,
     required this.child,
-    this.openColor = Colors.white,
+    this.openColor = const Color(0xFFFFFFFF),
     this.openShape = const RoundedRectangleBorder(),
     this.openShadows,
     this.transitionDuration = const Duration(milliseconds: 460),
     this.reverseTransitionDuration = const Duration(milliseconds: 340),
-    this.scrimColor = Colors.transparent,
+    this.scrimColor = const Color(0x00000000),
     this.openBlurSigma = 0.0,
     this.peakTiltY = 0.0,
     this.peakTiltX = 0.0,
     this.tiltPerspective = 0.0015,
     this.swipeBack = MorphSwipeBack.morph,
+    this.curve = Curves.fastOutSlowIn,
+    this.reverseCurve,
+    this.peakCornerRadius = 0.0,
   });
 
   /// Links this page to the [MorphSource] with an equal tag.
@@ -173,9 +201,19 @@ class MorphPage<T> extends Page<T> {
   /// Perspective used when either tilt is non-zero.
   final double tiltPerspective;
 
-  /// What the edge swipe does on iOS and macOS. Ignored when no source is on
-  /// screen.
+  /// What the back gesture does (see [MorphSwipeBack]). Ignored when no source
+  /// is on screen.
   final MorphSwipeBack swipeBack;
+
+  /// Curve of the opening morph.
+  final Curve curve;
+
+  /// Curve of the closing morph. Null (the default) uses [curve] flipped.
+  final Curve? reverseCurve;
+
+  /// Smallest corner radius of the card mid-flight (see
+  /// [OpenContainer.peakCornerRadius]).
+  final double peakCornerRadius;
 
   @override
   Route<T> createRoute(BuildContext context) {
@@ -219,6 +257,10 @@ class _MorphPageRoute<T> extends _OpenContainerRoute<T> {
         peakTiltY: page.peakTiltY,
         peakTiltX: page.peakTiltX,
         tiltPerspective: page.tiltPerspective,
+        curve: page.curve,
+        reverseCurve: page.reverseCurve,
+        peakCornerRadius: page.peakCornerRadius,
+        swipeBack: page.swipeBack,
         sizeDriven: true,
       );
 
@@ -237,6 +279,10 @@ class _MorphPageRoute<T> extends _OpenContainerRoute<T> {
 
   static CloseContainerBuilder _closedBuilderOf(Widget child) =>
       (BuildContext context, VoidCallback action) => child;
+
+  // A MorphSource draws no card at rest, so its child has the whole box.
+  @override
+  EdgeInsetsGeometry get _closedPadding => EdgeInsets.zero;
 
   @override
   void _didMeasureSource(Size size) {
@@ -259,29 +305,9 @@ class _MorphPageRoute<T> extends _OpenContainerRoute<T> {
     );
   }
 
-  bool get _slides => _hasBackEdge && (settings as MorphPage<T>).swipeBack == MorphSwipeBack.slide;
-
+  // Read live, so a page update takes effect.
   @override
-  DelegatedTransitionBuilder? get delegatedTransition => _slides ? _buildParallax : null;
-
-  Widget _buildParallax(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    bool allowSnapshotting,
-    Widget? child,
-  ) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: _sliding,
-      child: child,
-      builder: (BuildContext context, bool sliding, Widget? child) => CupertinoPageTransition(
-        primaryRouteAnimation: kAlwaysCompleteAnimation,
-        secondaryRouteAnimation: sliding ? secondaryAnimation : kAlwaysDismissedAnimation,
-        linearTransition: true,
-        child: child!,
-      ),
-    );
-  }
+  MorphSwipeBack get swipeBack => (settings as MorphPage<T>).swipeBack;
 
   @override
   void didAdd() {
@@ -293,180 +319,5 @@ class _MorphPageRoute<T> extends _OpenContainerRoute<T> {
   Widget buildPage(BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation) {
     _openChild = _createOpenChild();
     return super.buildPage(context, animation, secondaryAnimation);
-  }
-
-  @override
-  Widget buildTransitions(
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget child,
-  ) {
-    return _MorphBackGestureDetector<T>(
-      route: this,
-      child: !_slides
-          ? child
-          : ValueListenableBuilder<bool>(
-              valueListenable: _sliding,
-              child: child,
-              builder: (BuildContext context, bool sliding, Widget? child) => CupertinoPageTransition(
-                primaryRouteAnimation: sliding ? animation : kAlwaysCompleteAnimation,
-                secondaryRouteAnimation: kAlwaysDismissedAnimation,
-                linearTransition: true,
-                child: child!,
-              ),
-            ),
-    );
-  }
-
-  AnimationController get gestureController => controller!;
-
-  _MorphBackGestureController<T> _startPopGesture() {
-    _followsGesture = true;
-    if (_slides) {
-      _startSlide();
-    } else {
-      _takeMeasurements(delayForSourceRoute: true);
-    }
-    return _MorphBackGestureController<T>(route: this);
-  }
-}
-
-class _MorphBackGestureDetector<T> extends StatefulWidget {
-  const _MorphBackGestureDetector({required this.route, required this.child});
-
-  final _MorphPageRoute<T> route;
-  final Widget child;
-
-  @override
-  State<_MorphBackGestureDetector<T>> createState() => _MorphBackGestureDetectorState<T>();
-}
-
-class _MorphBackGestureDetectorState<T> extends State<_MorphBackGestureDetector<T>> {
-  _MorphBackGestureController<T>? _controller;
-
-  late final HorizontalDragGestureRecognizer _recognizer = HorizontalDragGestureRecognizer(debugOwner: this)
-    ..onStart = _handleDragStart
-    ..onUpdate = _handleDragUpdate
-    ..onEnd = _handleDragEnd
-    ..onCancel = _handleDragCancel;
-
-  @override
-  void dispose() {
-    _recognizer.dispose();
-    final _MorphBackGestureController<T>? dragging = _controller;
-    if (dragging != null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => dragging.abandon());
-      _controller = null;
-    }
-    super.dispose();
-  }
-
-  void _handleDragStart(DragStartDetails details) {
-    _controller = widget.route._startPopGesture();
-  }
-
-  void _handleDragUpdate(DragUpdateDetails details) {
-    _controller?.dragUpdate(_toLogical(details.primaryDelta! / context.size!.width));
-  }
-
-  void _handleDragEnd(DragEndDetails details) {
-    _controller?.dragEnd(_toLogical(details.velocity.pixelsPerSecond.dx / context.size!.width));
-    _controller = null;
-  }
-
-  void _handleDragCancel() {
-    _controller?.dragEnd(0.0);
-    _controller = null;
-  }
-
-  void _handlePointerDown(PointerDownEvent event) {
-    final _MorphPageRoute<T> route = widget.route;
-    if (route.isCurrent && route.popGestureEnabled && !route.navigator!.userGestureInProgress) {
-      _recognizer.addPointer(event);
-    }
-  }
-
-  double _toLogical(double value) => Directionality.of(context) == TextDirection.rtl ? -value : value;
-
-  @override
-  Widget build(BuildContext context) {
-    final EdgeInsets padding = MediaQuery.paddingOf(context);
-    final double startPadding = Directionality.of(context) == TextDirection.rtl ? padding.right : padding.left;
-    return Stack(
-      fit: StackFit.passthrough,
-      children: <Widget>[
-        widget.child,
-        if (_hasBackEdge)
-          PositionedDirectional(
-            start: 0.0,
-            width: math.max(startPadding, _kBackGestureWidth),
-            top: 0.0,
-            bottom: 0.0,
-            child: Listener(onPointerDown: _handlePointerDown, behavior: HitTestBehavior.translucent),
-          ),
-      ],
-    );
-  }
-}
-
-class _MorphBackGestureController<T> {
-  _MorphBackGestureController({required this.route})
-    : navigator = route.navigator!,
-      controller = route.gestureController {
-    navigator.didStartUserGesture();
-  }
-
-  final _MorphPageRoute<T> route;
-  final NavigatorState navigator;
-  final AnimationController controller;
-
-  void dragUpdate(double delta) {
-    if (!route.isActive) return;
-    controller.value = (controller.value - delta).clamp(0.01, 0.999);
-  }
-
-  void dragEnd(double velocity) {
-    const Curve curve = Curves.fastEaseInToSlowEaseOut;
-    final bool isCurrent = route.isCurrent;
-    final bool settleOpen;
-    if (!isCurrent) {
-      settleOpen = route.isActive;
-    } else if (velocity.abs() >= _kMinFlingVelocity) {
-      settleOpen = velocity <= 0;
-    } else {
-      settleOpen = controller.value > 0.5;
-    }
-
-    if (settleOpen) {
-      controller.animateTo(1.0, duration: _kDroppedSwipeDuration, curve: curve);
-    } else {
-      if (isCurrent) navigator.pop();
-      if (controller.isAnimating) {
-        controller.animateBack(0.0, duration: _kDroppedSwipeDuration, curve: curve);
-      }
-    }
-
-    if (controller.isAnimating) {
-      late AnimationStatusListener onStatus;
-      onStatus = (AnimationStatus status) {
-        if (status != AnimationStatus.completed && status != AnimationStatus.dismissed) return;
-        controller.removeStatusListener(onStatus);
-        _finish();
-      };
-      controller.addStatusListener(onStatus);
-    } else {
-      _finish();
-    }
-  }
-
-  void abandon() {
-    if (navigator.mounted) _finish();
-  }
-
-  void _finish() {
-    if (route.isActive && controller.isCompleted) route._endSlide();
-    route._followsGesture = false;
-    navigator.didStopUserGesture();
   }
 }
